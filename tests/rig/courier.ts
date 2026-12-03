@@ -1,6 +1,7 @@
 // The courier checkout's own test support, loaded from OSPEX_COURIER_DIR: its chain rig (anvil with the pinned
 // contracts deployed), its order helpers, and its courier processes. The types below are the parts these tests use.
 
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TypedDataSigner } from '@ospex/rules';
@@ -73,4 +74,83 @@ export function rigSigner(who: RigAccount): TypedDataSigner {
 /** A raw JSON-RPC request to the rig's node, with none of the code under test between: the tests' independent reads. */
 export async function raw(rig: Rig, method: string, params: unknown[]): Promise<unknown> {
   return rig.rpc(method, params);
+}
+
+/** The courier's node proxy, in front of the rig's chain: the parts these tests use (the courier's tests/support/proxy.ts). */
+export interface ChainProxy {
+  rule(method: string, rule: Record<string, unknown> | null): void;
+  count(method?: string): number;
+  setFinal(number: bigint | null): void;
+  finalFollows(lag: bigint | null): void;
+  passThenError(method: string, error: { code: number; message: string }, when?: (params: unknown[]) => boolean): { forwarded: unknown[]; stop(): void };
+}
+
+/** A hold point the hooked courier reached, and its number, which `go` lets on. */
+export interface Held {
+  held: number;
+  point: string;
+  bet: Hex | null;
+}
+
+/** The test's side of the hooked courier's lane holds. */
+export interface HookControl {
+  arm(point: string, times?: number | 'all'): Promise<void>;
+  disarm(point: string): Promise<void>;
+  reached(point?: string): Promise<Held>;
+  go(held: Held): Promise<void>;
+}
+
+/** The courier's whole rig for a file: the chain, its proxy, a throwaway database, and the courier as its own process. */
+export interface Stack {
+  rig: Rig & { account(index: number): RigAccount & { signTransaction(args: unknown): Promise<Hex> } };
+  proxy: ChainProxy;
+  databaseUrl: string;
+  courier: { url: string; lines: string[]; hooks?: HookControl };
+  close(): Promise<void>;
+}
+
+export async function startStack(prefix: string, options: { hooked?: boolean; blockTime?: number; sending?: true } = {}): Promise<Stack> {
+  const m = await courierModule<{ startStack(prefix: string, options: object): Promise<Stack> }>('tests/support/stack.ts');
+  return m.startStack(prefix, options);
+}
+
+/** The Cross as the courier's records hold it, read by the courier's own witness helpers. */
+export interface CrossSeen {
+  state: string;
+  tx_hash: Hex | null;
+  hand_offs: number;
+}
+
+/** The courier's named-error witnesses (its tests/support/named.ts): the parts these tests use. */
+export interface Witnesses {
+  prepare(): Promise<void>;
+  people(): { maker: RigAccount; bettor: RigAccount; waiter: RigAccount; next: RigAccount };
+  market(): { scorer: Address; lineTicks: number };
+  quoteIn(market: { scorer: Address; lineTicks: number }): Promise<string>;
+  betOf(who: RigAccount, market: { scorer: Address; lineTicks: number }): Promise<{ order: RigOrder; signature: Hex }>;
+  post(who: RigAccount, made: { order: RigOrder; signature: Hex }): Promise<{ hash: string; order: RigOrder; signature: Hex; expiry: bigint }>;
+  cross(bet: string): Promise<CrossSeen | null>;
+  until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms: number, what: string): Promise<T>;
+  final(bet: string, ms?: number): Promise<CrossSeen>;
+  holdFinal(): Promise<void>;
+  followFinal(): void;
+}
+
+export interface Named {
+  namedWitnesses(stack: Stack, pool: unknown, opts: { firstAccount: number; firstLine: number }): Witnesses;
+  carries(signature: Hex): (params: unknown[]) => boolean;
+  nodeText(words: string): string;
+}
+
+export async function named(): Promise<Named & { NAMED_ERRORS: readonly string[] }> {
+  const m = await courierModule<Named>('tests/support/named.ts');
+  const rpc = await courierModule<{ NAMED_ERRORS: readonly string[] }>('courier/chain/rpc.ts');
+  return { namedWitnesses: m.namedWitnesses, carries: m.carries, nodeText: m.nodeText, NAMED_ERRORS: rpc.NAMED_ERRORS };
+}
+
+/** A Postgres pool from the courier checkout's own dependency: the maker takes none. */
+export function databasePool(url: string): { query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>; end(): Promise<void> } {
+  const require = createRequire(join(courierDir(), 'package.json'));
+  const pg = require('pg') as { Pool: new (o: object) => { query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>; end(): Promise<void> } };
+  return new pg.Pool({ connectionString: url, max: 2 });
 }

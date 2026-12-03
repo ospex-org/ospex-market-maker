@@ -162,7 +162,7 @@ To make room, raise `MAX_STREAM_CONNECTIONS_PER_IP` and/or lower `RESERVED_STREA
 
 ## 4. Relationship to `@ospex/sdk`
 
-The MM depends on `@ospex/sdk` and nothing else from the Ospex side. It does **not** depend on `@ospex/cli` — the CLI is a separate operator tool (useful, e.g., as a manual counterparty when testing a maker against itself or a friend). `KeystoreSigner` comes from the `@ospex/sdk/signers/keystore` subpath (which pulls `ethers` — acceptable; the MM must sign).
+The v2 maker depends on `@ospex/sdk` and nothing else from the Ospex side. The v3 code depends on `@ospex/rules` for its order and stop, and on the SDK only for its keystore signer. It does **not** depend on `@ospex/cli` — the CLI is a separate operator tool (useful, e.g., as a manual counterparty when testing a maker against itself or a friend). `KeystoreSigner` comes from the `@ospex/sdk/signers/keystore` subpath (which pulls `ethers` — acceptable; the MM must sign).
 
 **Dependency installation.** The MM pins `@ospex/sdk` to an *exact* version (a money-moving bot must not float SDK behaviour):
 

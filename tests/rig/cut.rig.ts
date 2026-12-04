@@ -2,7 +2,7 @@
 // production reader at H's hash. Every expected value is a literal worked from what the test did, or a raw read of
 // the rig's node at a block number, decoded with the compiled artifacts' ABIs.
 
-import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult, getAddress, type Abi, type Address, type Hex } from 'viem';
+import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult, getAddress, toFunctionSelector, type Abi, type Address, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { readCut, walk, type BettingSet, type BlockRef, type CutScope, type LineKey } from '../../src/chain/index.js';
@@ -300,7 +300,7 @@ describe('the cut: every field of the account read at H, each moved after H by a
     await rig?.close();
   });
 
-  it("the version, the registration, a floor, a line's market, its held amount and both its positions: H's literals; the new head shows each moved", async () => {
+  it("the version, the registration, a floor, a line's market, its held amount, both its positions and a tracked game's status: H's literals; the new head shows each moved", async () => {
     const { maker, taker } = rig.accounts;
     const filled: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.moneyline), lineTicks: 0 };
     const empty: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.spread), lineTicks: -35 };
@@ -315,8 +315,8 @@ describe('the cut: every field of the account read at H, each moved after H by a
 
     // After H: the maker on side 0 again and then on side 1, on the moneyline, the side-1 fill half the size, so that
     // the held amount moves too (equal fills on both sides would leave it where it was); a fill on the spread line,
-    // which makes its market; the floor raised; the relay dropped; and every order cancelled, last, since it moves
-    // the version.
+    // which makes its market; the floor raised; a game made; the relay dropped; and every order cancelled, last, since
+    // it moves the version.
     const again = await quoteAndBet(rig, o, maker, taker);
     await cross(rig, again.bet, [again.quote]);
     const T = await rig.time();
@@ -326,6 +326,7 @@ describe('the cut: every field of the account read at H, each moved after H by a
     const onEmpty = await quoteAndBet(rig, o, maker, taker, { scorer: empty.scorer, lineTicks: empty.lineTicks });
     await cross(rig, onEmpty.bet, [onEmpty.quote]);
     await rig.write(maker, rig.addresses.matching, matching, 'raiseFloor', [maker.address, floorAt.gameId, floorAt.scorer, floorAt.lineTicks, 9n]);
+    const made = await rig.createGame({ startWritten: false });
     await rig.write(maker, rig.addresses.matching, matching, 'unregisterCourier', [rig.addresses.relay]);
     await rig.write(maker, rig.addresses.matching, matching, 'cancelAll', [maker.address]);
     const now = await rawHeader(rig, 'latest');
@@ -342,7 +343,8 @@ describe('the cut: every field of the account read at H, each moved after H by a
     const held = await atBoth(rig.addresses.positions, 'OspexPositions', 's_held', [1n, maker.address]);
     const side0 = await atBoth(rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, maker.address, 0]);
     const side1 = await atBoth(rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, maker.address, 1]);
-    for (const r of [version, registered, floor, market, held, side0, side1]) expect(r.atNow).not.toEqual(r.atH);
+    const games = await atBoth(rig.addresses.games, 'OspexGames', 'gameCount', []);
+    for (const r of [version, registered, floor, market, held, side0, side1, games]) expect(r.atNow).not.toEqual(r.atH);
     // And the cut at the new head gives each new value.
     const later = await readCut(nodeFor(rig.url), set, { H: now, finalTip: now }, scope);
     expect(later.kind).toBe('cut');
@@ -371,6 +373,13 @@ describe('the cut: every field of the account read at H, each moved after H by a
       },
       { line: empty, marketId: null, held: 0n, positions: [{ risk: 0n, profit: 0n, side: 0, claimed: false }, { risk: 0n, profit: 0n, side: 1, claimed: false }] },
     ]);
+
+    // A tracked game made after H. At H there is no such game: its status, read at H, is refused, so the cut is
+    // incomplete. At the new head the same game is on the open list, and nothing is off it.
+    expect([games.atH, made]).toEqual([1n, 2n]);
+    const tracking: CutScope = { ...scope, trackedGames: [made] };
+    expect(await readCut(nodeFor(rig.url), set, { H: now, finalTip: now }, tracking)).toMatchObject({ kind: 'cut', cut: { offList: [] } });
+    expect(await readCut(nodeFor(rig.url), set, { H, finalTip: H }, tracking)).toEqual({ kind: 'incomplete', detail: `getGameStatus: reverted (${toFunctionSelector('OspexGames__UnknownGame(uint256)')})` });
   });
 });
 

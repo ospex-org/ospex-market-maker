@@ -175,6 +175,33 @@ describe('readFills', () => {
     if (another.kind === 'incomplete') expect(another.detail).toContain('a log of another account');
   });
 
+  it("a log outside its range, a log of H's number on another block, and one log twice: incomplete each time, never a fill", async () => {
+    const rewriteLogs = (change: (logs: Array<Record<string, unknown>>) => Array<Record<string, unknown>>) => {
+      proxy.rules = { rewrite: (c, a) => (isLogs(c) && Array.isArray(a.result) ? { ...a, result: change(a.result as Array<Record<string, unknown>>) } : a) };
+    };
+    const read = () => readFills(viaProxy(), set, rig.accounts.maker.address, { next: before.number + 1n }, H);
+    const hex = (n: bigint) => `0x${n.toString(16)}`;
+    rewriteLogs((logs) => logs.map((l) => ({ ...l, blockNumber: hex(H.number + 1n) })));
+    const outside = await read();
+    rewriteLogs((logs) => logs.map((l) => ({ ...l, blockNumber: hex(H.number), blockHash: before.hash })));
+    const otherBlock = await read();
+    let first: Record<string, unknown> = {};
+    rewriteLogs((logs) => {
+      first = logs[0] ?? {};
+      return [...logs, first];
+    });
+    const twice = await read();
+    // The control: the same rewrite, changing nothing, gives the fills the node gives.
+    rewriteLogs((logs) => logs);
+    const same = await read();
+    proxy.rules = {};
+    expect(outside).toEqual({ kind: 'incomplete', detail: `eth_getLogs ${before.number + 1n} to ${H.number}: a log of block ${H.number + 1n}` });
+    expect(otherBlock).toEqual({ kind: 'incomplete', detail: `a log of block ${H.number} is on ${before.hash}, not on H` });
+    expect(twice).toEqual({ kind: 'incomplete', detail: `eth_getLogs: log ${String(first.transactionHash)}:${BigInt(first.logIndex as string)} came twice` });
+    expect(same.kind).toBe('fills');
+    expect(same).toEqual(await readFills(nodeFor(rig.url), set, rig.accounts.maker.address, { next: before.number + 1n }, H));
+  });
+
   it('the probe pair: logs with their keys in another order give the same fills; a log with a field renamed is incomplete', async () => {
     const plain = await readFills(nodeFor(rig.url), set, rig.accounts.maker.address, { next: before.number + 1n }, H);
     proxy.rules = { reorderKeys: true };
@@ -263,6 +290,38 @@ describe('readHandStep', () => {
     const a = await readHandStep(viaProxy(), set, rig.accounts.maker.address, hash);
     proxy.rules = {};
     expect(a.kind).toBe('noVersionLog');
+  });
+
+  it("a transaction answered for another hash, a receipt with no transaction or for another transaction, and a receipt whose block the node does not have or numbers otherwise: incomplete each time", async () => {
+    const hash = await rig.write(rig.accounts.maker, rig.addresses.matching, matchingAbi(), 'cancelAll', [rig.accounts.maker.address]);
+    const raw = await rawReceipt(rig, hash);
+    const n = BigInt(raw.blockNumber);
+    const other = `0x${'ab'.repeat(32)}`;
+    const rewrite = (method: string, change: (r: Record<string, unknown>) => unknown) => {
+      proxy.rules = { rewrite: (c, a) => (c.method === method && a.result !== null ? { ...a, result: change(a.result as Record<string, unknown>) } : a) };
+    };
+    const read = () => readHandStep(viaProxy(), set, rig.accounts.maker.address, hash);
+    rewrite('eth_getTransactionByHash', (t) => ({ ...t, hash: other }));
+    const txOther = await read();
+    rewrite('eth_getTransactionByHash', () => null);
+    const noTx = await read();
+    rewrite('eth_getTransactionReceipt', (r) => ({ ...r, transactionHash: other }));
+    const receiptOther = await read();
+    rewrite('eth_getTransactionReceipt', (r) => ({ ...r, blockHash: other }));
+    const noHeader = await read();
+    rewrite('eth_getTransactionReceipt', (r) => ({ ...r, blockNumber: `0x${(n + 1n).toString(16)}` }));
+    const numbered = await read();
+    // The control: the same rewrite, changing nothing, gives the step the node gives.
+    rewrite('eth_getTransactionReceipt', (r) => r);
+    const same = await read();
+    proxy.rules = {};
+    expect(txOther).toEqual({ kind: 'incomplete', detail: 'eth_getTransactionByHash: the transaction is malformed or another' });
+    expect(noTx).toEqual({ kind: 'incomplete', detail: 'the node has a receipt and no transaction' });
+    expect(receiptOther).toEqual({ kind: 'incomplete', detail: 'eth_getTransactionReceipt: the receipt is malformed or another' });
+    expect(noHeader).toEqual({ kind: 'incomplete', detail: `the node has no header ${other}, the receipt's block` });
+    expect(numbered).toEqual({ kind: 'incomplete', detail: `the receipt's block ${raw.blockHash} is numbered ${n}, and the receipt says ${n + 1n}` });
+    expect(same.kind).toBe('step');
+    expect(same).toEqual(await readHandStep(nodeFor(rig.url), set, rig.accounts.maker.address, hash));
   });
 
   it('the probe pair: the transaction and receipt with their keys in another order give the same step; a receipt field renamed is incomplete', async () => {

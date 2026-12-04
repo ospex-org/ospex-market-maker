@@ -38,3 +38,84 @@ jobs:
       # `ospex-mm --help` smoke test is a follow-up.)
       - run: node dist/cli/index.js --help
       - run: node dist/taker/cli.js --help
+
+  # The v3 rig: the chain, the courier and its database, from the courier's own checkout at the commit these tests are
+  # written against, with its contracts at the commit it pins. The rig tests fail, never skip, where the checkout, its
+  # contracts' build or the database is missing (tests/rig/setup.ts). No secret is used: both repositories are public.
+  rig:
+    name: the v3 rig, against the courier at its pinned commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # A throwaway Postgres on the runner: the courier's test stack creates and drops its own databases here.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # A throwaway server that holds nothing, trusted on the runner: no password, so none is written here.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      COURIER_COMMIT: 79522c4385c25893e64fe6752d37fbfaf8bbfab7
+      CONTRACTS_COMMIT: e017cf330a2680afab82b65752611070d5c0bb25
+      OSPEX_COURIER_DIR: ${{ github.workspace }}/courier
+      TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+      FOUNDRY_DISABLE_NIGHTLY_WARNING: '1'
+
+    steps:
+      - name: Checkout the maker
+        uses: actions/checkout@v4
+        with:
+          path: maker
+          persist-credentials: false
+
+      - name: Checkout the courier at its pinned commit, with its contracts submodule
+        uses: actions/checkout@v4
+        with:
+          repository: ospex-org/ospex-courier
+          ref: ${{ env.COURIER_COMMIT }}
+          path: courier
+          submodules: true
+          persist-credentials: false
+
+      - name: Verify the two pinned commits
+        run: |
+          test "$(git -C courier rev-parse HEAD)" = "$COURIER_COMMIT"
+          test "$(git -C courier/contracts rev-parse HEAD)" = "$CONTRACTS_COMMIT"
+
+      # The contracts' own libraries: the two the rig's build needs.
+      - name: Fetch the contracts' libraries
+        run: git -C courier/contracts submodule update --init lib/forge-std lib/openzeppelin-contracts
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.0
+
+      - name: Install the courier's dependencies
+        working-directory: courier
+        run: yarn install --frozen-lockfile
+
+      - name: Build the contracts at the pinned commit
+        working-directory: courier
+        run: yarn build:contracts
+
+      - name: Install the maker's dependencies
+        working-directory: maker
+        run: yarn install --frozen-lockfile
+
+      - name: The rig tests
+        working-directory: maker
+        run: yarn test:rig

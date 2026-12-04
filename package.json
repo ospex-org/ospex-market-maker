@@ -23,6 +23,7 @@
     "postbuild": "node scripts/chmod-bin.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:rig": "tsc -p tsconfig.rig.json && vitest run --config vitest.rig.config.ts",
     "lint": "eslint src",
     "dev": "tsx src/cli/index.ts",
     "mm": "node dist/cli/index.js",
@@ -32,6 +33,7 @@
     "prepack": "yarn build"
   },
   "dependencies": {
+    "@ospex/rules": "https://github.com/ospex-org/ospex-sdk/releases/download/rules-v0.2.0/ospex-rules-0.2.0.tgz",
     "@ospex/sdk": "https://github.com/ospex-org/ospex-sdk/releases/download/v0.16.0/ospex-sdk-0.16.0.tgz",
     "commander": "^14.0.3",
     "js-yaml": "^4.3.1",

@@ -10,6 +10,7 @@
  * sends can echo it, so each part of the URL is taken out of a detail before the answer is returned.
  */
 
+import { clip } from '../detail/index.js';
 import type { Url } from '../settings/index.js';
 import { readInstant, type Instant } from './time.js';
 
@@ -100,13 +101,6 @@ class Fault extends Error {
   constructor(readonly detail: string) {
     super(detail);
   }
-}
-
-/** A served value, cleaned and cut short, for a detail: never more than 40 characters, only plain ones, and a cut marked "…". */
-function clip(v: unknown): string {
-  if (typeof v !== 'string') return v === null ? 'null' : typeof v;
-  const clean = v.replace(/[^A-Za-z0-9 _.:-]/g, '?');
-  return JSON.stringify(clean.length > 40 ? `${clean.slice(0, 40)}…` : clean);
 }
 
 function obj(v: unknown, where: string): Record<string, unknown> {

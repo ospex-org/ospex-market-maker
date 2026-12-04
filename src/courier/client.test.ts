@@ -57,8 +57,9 @@ interface Seen {
 type Reply = { status: number; body?: unknown; raw?: string; headers?: Record<string, string> } | 'drop' | 'cut' | 'silent';
 
 /**
- * The courier's routes at its pin, by method and path under the base. Any other request is answered as the courier
- * answers it, 404 NOT_FOUND, whatever the case planned: a case passes only through the route its method names.
+ * The courier's routes at its pin, by method and path under the base. A case names the one request it answers, by
+ * method, path and query, on one of these routes. Any other request is answered as the courier answers it, 404
+ * NOT_FOUND, whatever the case planned: a case passes only if the client makes the case's own request.
  */
 const ROUTES: ReadonlyArray<readonly [string, RegExp]> = [
   ['GET', /^\/v1\/status$/],
@@ -67,9 +68,15 @@ const ROUTES: ReadonlyArray<readonly [string, RegExp]> = [
   ['POST', /^\/v1\/stops$/],
   ['GET', /^\/v1\/orders\/[^/?]+$/],
 ];
-const routed = (s: Seen) => s.path.startsWith(SECRET_PATH) && ROUTES.some(([method, path]) => method === s.method && path.test(s.path.slice(SECRET_PATH.length)));
+const DOOR = 'POST /v1/orders';
+const STOPS = 'POST /v1/stops';
+const STATUS = 'GET /v1/status';
+const RECORD = `GET /v1/orders/${HASH}`;
+const GAME_PAGE = 'GET /v1/book?gameId=7&limit=2';
+const marketRoute = (side: 'A' | 'B' | null, rest = '&limit=50') => `GET /v1/book?gameId=7&scorer=${SCORER}&lineTicks=0${side === null ? '' : `&side=${side}`}${rest}`;
 
 let reply: (seen: Seen) => Reply = () => ({ status: 500 });
+let asked: { method: string; path: string } | null = null;
 let seen: Seen[] = [];
 let base = '';
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -78,7 +85,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   req.on('end', () => {
     const s: Seen = { method: req.method ?? '', path: req.url ?? '', body: Buffer.concat(chunks).toString('utf8') };
     seen.push(s);
-    const r: Reply = routed(s) ? reply(s) : { status: 404, body: { error: 'Not found.', code: 'NOT_FOUND' } };
+    const r: Reply = asked !== null && s.method === asked.method && s.path === `${SECRET_PATH}${asked.path}` ? reply(s) : { status: 404, body: { error: 'Not found.', code: 'NOT_FOUND' } };
     if (r === 'silent') return;
     if (r === 'drop') {
       res.socket?.destroy();
@@ -105,17 +112,21 @@ afterAll(async () => {
 });
 beforeEach(() => {
   seen = [];
+  asked = null;
 });
 
 const client = (timeoutMs = 5_000) => new CourierClient({ url: new Url(base), timeoutMs, chainId: CHAIN_ID, matching: MATCHING });
-const serve = (r: Reply | ((s: Seen) => Reply)) => {
+const serve = (request: string, r: Reply | ((s: Seen) => Reply)) => {
+  const [method = '', path = ''] = request.split(' ');
+  if (!ROUTES.some(([m, p]) => m === method && p.test(path))) throw new Error(`${request}: not a route of the courier's`);
+  asked = { method, path };
   reply = typeof r === 'function' ? r : () => r;
 };
 const refusal = (status: number, code: string, extra: Record<string, unknown> = {}): Reply => ({ status, body: { error: 'A sentence for a person.', code, ...extra } });
 
 describe('post', () => {
   it('sends the role, the ten fields as the wire writes them, and the signature, once, to the door', async () => {
-    serve({ status: 201, body: recordWire() });
+    serve(DOOR, { status: 201, body: recordWire() });
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'admitted', status: 201 });
     expect(seen.map((s) => [s.method, s.path])).toEqual([['POST', `${SECRET_PATH}/v1/orders`]]);
     expect(JSON.parse(seen[0]?.body ?? '')).toEqual({ role: 'rest', order: orderToWire(ORDER), signature: SIGNATURE });
@@ -123,18 +134,18 @@ describe('post', () => {
 
   it('the probe pair: the record with its keys in another order is admitted; with one key renamed it is unexpected', async () => {
     const reversed = Object.fromEntries(Object.entries(recordWire()).reverse());
-    serve({ status: 201, body: reversed });
+    serve(DOOR, { status: 201, body: reversed });
     const a = await client().post('rest', ORDER, SIGNATURE);
     expect(a.kind).toBe('admitted');
     if (a.kind === 'admitted') expect(a.record).toMatchObject({ orderHash: HASH, role: 'rest', state: 'resting', order: ORDER, recordNumber: 3, chainTime: 1764802800n, receivedBlock: { number: 91n } });
     const { orderHash: _gone, ...rest } = recordWire();
-    serve({ status: 201, body: { ...rest, order_hash: HASH } });
+    serve(DOOR, { status: 201, body: { ...rest, order_hash: HASH } });
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 201, detail: 'record: no orderHash' });
   });
 
   it('a 200 in each state a quote can have is onRecord, its first end kept', async () => {
     for (const state of REST_STATES) {
-      serve({ status: 200, body: recordWire({ state, ended: state === 'resting' ? null : state }) });
+      serve(DOOR, { status: 200, body: recordWire({ state, ended: state === 'resting' ? null : state }) });
       const a = await client().post('rest', ORDER, SIGNATURE);
       expect(a.kind, state).toBe('onRecord');
       if (a.kind === 'onRecord') expect(a.record.ended).toBe(state === 'resting' ? null : state);
@@ -150,33 +161,33 @@ describe('post', () => {
       [{ state: 'queued' }, 200, 'record.state: a value this client does not know, "queued"'],
     ];
     for (const [over, status, detail] of cases) {
-      serve({ status, body: recordWire(over) });
+      serve(DOOR, { status, body: recordWire(over) });
       expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status, detail });
     }
-    serve({ status: 202, body: recordWire() });
+    serve(DOOR, { status: 202, body: recordWire() });
     expect((await client().post('rest', ORDER, SIGNATURE)).kind).toBe('unexpected');
   });
 
   it("notOurs: a record for another hash, one with a field changed, and one under the bet's role", async () => {
-    serve({ status: 201, body: recordWire({ orderHash: h('another order') }) });
+    serve(DOOR, { status: 201, body: recordWire({ orderHash: h('another order') }) });
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'notOurs', status: 201, detail: 'the record is for another hash' });
-    serve({ status: 201, body: recordWire({ order: { ...orderToWire(ORDER), oddsTick: 201 } }) });
+    serve(DOOR, { status: 201, body: recordWire({ order: { ...orderToWire(ORDER), oddsTick: 201 } }) });
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'notOurs', status: 201, detail: "the record's ten fields are not the order posted" });
-    serve({ status: 200, body: recordWire({ role: 'take', state: 'queued', turn: 'waiting', cross: null }) });
+    serve(DOOR, { status: 200, body: recordWire({ role: 'take', state: 'queued', turn: 'waiting', cross: null }) });
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'notOurs', status: 200, detail: "the record's role is take" });
   });
 
   it("each refusal of the door at its own status is refused, the code verbatim; at another status, a code not the door's, or one unknown, it is unexpected", async () => {
     expect(ORDER_REFUSALS.size).toBe(23);
     for (const [code, status] of ORDER_REFUSALS) {
-      serve(refusal(status, code));
+      serve(DOOR, refusal(status, code));
       expect(await client().post('rest', ORDER, SIGNATURE), code).toEqual({ kind: 'refused', status, code });
       const other = status === 422 ? 400 : 422;
-      serve(refusal(other, code));
+      serve(DOOR, refusal(other, code));
       expect((await client().post('rest', ORDER, SIGNATURE)).kind, `${code} at ${other}`).toBe('unexpected');
     }
     for (const code of ['NOT_YOUR_ORDER', 'AGENT_NOT_LIVE', 'MADE_UP_CODE']) {
-      serve(refusal(422, code));
+      serve(DOOR, refusal(422, code));
       expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 422, detail: `HTTP 422 with code "${code}"` });
     }
   });
@@ -184,44 +195,44 @@ describe('post', () => {
   it("the bet's codes on a quote are unexpected, whatever their status", async () => {
     const statuses: Record<string, number> = { ABOVE_CAP: 422, EXPIRY_TOO_FAR: 422, QUEUE_FULL: 503, NOT_TAKING_BETS: 503 };
     for (const code of BET_ONLY) {
-      serve(refusal(statuses[code] as number, code));
+      serve(DOOR, refusal(statuses[code] as number, code));
       expect(await client().post('rest', ORDER, SIGNATURE), code).toEqual({ kind: 'unexpected', status: statuses[code], detail: `a bet's code on a quote, ${code}` });
     }
   });
 
   it('every 5xx is unresolved: NODE_UNUSABLE and DATABASE_UNREADABLE with their codes, whatever their words; a code this client does not know is not kept', async () => {
-    serve(refusal(503, 'NODE_UNUSABLE', { error: 'Nothing was recorded.' }));
+    serve(DOOR, refusal(503, 'NODE_UNUSABLE', { error: 'Nothing was recorded.' }));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unresolved', status: 503, code: 'NODE_UNUSABLE', detail: 'the courier answered HTTP 503 with code "NODE_UNUSABLE"' });
-    serve(refusal(503, 'DATABASE_UNREADABLE', { retryAfterSeconds: 1 }));
+    serve(DOOR, refusal(503, 'DATABASE_UNREADABLE', { retryAfterSeconds: 1 }));
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'unresolved', status: 503, code: 'DATABASE_UNREADABLE' });
     for (const status of [500, 502, 503, 504, 599]) {
-      serve({ status, raw: '<html>gateway</html>' });
+      serve(DOOR, { status, raw: '<html>gateway</html>' });
       expect(await client().post('rest', ORDER, SIGNATURE), String(status)).toEqual({ kind: 'unresolved', status, code: null, detail: `the courier answered HTTP ${status}` });
     }
-    serve(refusal(503, 'MADE_UP_CODE'));
+    serve(DOOR, refusal(503, 'MADE_UP_CODE'));
     expect(await client().post('rest', ORDER, SIGNATURE)).toMatchObject({ kind: 'unresolved', status: 503, code: null });
   });
 
   it("held: a budget, with its seconds; the address's minute, with its header; a budget this client does not know is unexpected", async () => {
-    serve(refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'account', retryAfterSeconds: 5 }));
+    serve(DOOR, refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'account', retryAfterSeconds: 5 }));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'held', status: 429, budget: 'account', retryAfterSeconds: 5 });
-    serve(refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'courier', retryAfterSeconds: 60 }));
+    serve(DOOR, refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'courier', retryAfterSeconds: 60 }));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'held', status: 429, budget: 'courier', retryAfterSeconds: 60 });
-    serve({ ...(refusal(429, 'RATE_LIMIT_EXCEEDED') as { status: number; body: unknown }), headers: { 'retry-after': '7' } });
+    serve(DOOR, { ...(refusal(429, 'RATE_LIMIT_EXCEEDED') as { status: number; body: unknown }), headers: { 'retry-after': '7' } });
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'held', status: 429, budget: 'address', retryAfterSeconds: 7 });
-    serve(refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'game', retryAfterSeconds: 5 }));
+    serve(DOOR, refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'game', retryAfterSeconds: 5 }));
     expect((await client().post('rest', ORDER, SIGNATURE)).kind).toBe('unexpected');
   });
 
   it("no answer is unresolved: a dropped connection, an answer cut off, a timeout and a body that is not JSON; no detail names the courier's address", async () => {
     const answers = [];
-    serve('drop');
+    serve(DOOR, 'drop');
     answers.push(await client().post('rest', ORDER, SIGNATURE));
-    serve('cut');
+    serve(DOOR, 'cut');
     answers.push(await client().post('rest', ORDER, SIGNATURE));
-    serve('silent');
+    serve(DOOR, 'silent');
     answers.push(await client(300).post('rest', ORDER, SIGNATURE));
-    serve({ status: 201, raw: 'not json' });
+    serve(DOOR, { status: 201, raw: 'not json' });
     answers.push(await client().post('rest', ORDER, SIGNATURE));
     expect(answers).toEqual([
       { kind: 'unresolved', status: null, code: null, detail: 'no answer from the courier' },
@@ -245,13 +256,13 @@ describe('post', () => {
   });
 
   it('a redirect is no answer: a 307 from the door back to the door is unresolved, and the order is sent once', async () => {
-    serve((s) => (seen.length === 1 ? { status: 307, headers: { location: s.path } } : { status: 201, body: recordWire() }));
+    serve(DOOR, (s) => (seen.length === 1 ? { status: 307, headers: { location: s.path } } : { status: 201, body: recordWire() }));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unresolved', status: null, code: null, detail: 'no answer from the courier' });
     expect(seen.map((s) => [s.method, s.path])).toEqual([['POST', `${SECRET_PATH}/v1/orders`]]);
   });
 
   it("a body over the courier's 8,192 bytes is not sent; one of exactly 8,192 is", async () => {
-    serve({ status: 201, body: recordWire() });
+    serve(DOOR, { status: 201, body: recordWire() });
     const frame = JSON.stringify({ role: 'rest', order: orderToWire(ORDER), signature: '' }).length;
     const exact = `0x${'a'.repeat(8_192 - frame - 2)}` as Hex;
     expect((await client().post('rest', ORDER, exact)).kind).toBe('admitted');
@@ -270,7 +281,7 @@ describe('stop', () => {
   const results = (rows: unknown[], account: string = ACCOUNT) => ({ status: 200, body: { account, results: rows } });
 
   it('answered: one result a hash, in the order asked; no hand-off is null; an uncertain one has no block; a pending one has its block, number and hash', async () => {
-    serve(
+    serve(STOPS,
       results([
         { orderHash: A, status: 'stopped' },
         { orderHash: B, status: 'already stopped', handOff: { txHash: TX, state: 'uncertain', bet: BET } },
@@ -292,32 +303,32 @@ describe('stop', () => {
   it('stopped ahead with its original, and every refusal of one hash, the code verbatim', async () => {
     const codes = [...STOP_HASH_REFUSALS];
     const hashes = codes.map((c) => h(c));
-    serve(results([{ orderHash: A, status: 'stopped ahead' }, ...codes.map((code, i) => ({ orderHash: hashes[i], status: 'refused', code, error: 'A sentence.' }))]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped ahead' }, ...codes.map((code, i) => ({ orderHash: hashes[i], status: 'refused', code, error: 'A sentence.' }))]));
     const a = await client().stop(ACCOUNT, [A, ...hashes], SIGNATURE, [{ orderHash: A, order: ORDER, signature: SIGNATURE }]);
     expect(a).toEqual({ kind: 'answered', status: 200, results: [{ hash: A, status: 'stopped ahead', handOff: null }, ...codes.map((code, i) => ({ hash: hashes[i], status: 'refused', code }))] });
     expect(JSON.parse(seen[0]?.body ?? '').originals).toEqual([{ orderHash: A, order: orderToWire(ORDER), signature: SIGNATURE }]);
   });
 
   it('the probe pair: results and a hand-off with their keys in another order are read the same; a hand-off under another name, or a block under another name, is unexpected', async () => {
-    serve(results([{ handOff: { block: { hash: h('block'), number: '9' }, bet: BET, state: 'pending', txHash: TX }, status: 'stopped', orderHash: A }]));
+    serve(STOPS, results([{ handOff: { block: { hash: h('block'), number: '9' }, bet: BET, state: 'pending', txHash: TX }, status: 'stopped', orderHash: A }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'answered', status: 200, results: [{ hash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, block: { number: 9n, hash: h('block') } } }] });
-    serve(results([{ orderHash: A, status: 'stopped', hand_off: { txHash: TX, state: 'uncertain', bet: BET } }]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped', hand_off: { txHash: TX, state: 'uncertain', bet: BET } }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0]: a key this client does not know, "hand_off"' });
-    serve(results([{ orderHash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, receiptBlock: { number: '9', hash: h('block') } } }]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, receiptBlock: { number: '9', hash: h('block') } } }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0].handOff: a key this client does not know, "receiptBlock"' });
   });
 
   it("the interface's one narrowing: a stop's result and a hand-off with a key of no known name are unexpected, beside the same with the known keys answered; elsewhere such a key is allowed", async () => {
     const handOff = { txHash: TX, state: 'pending', bet: BET, block: { number: '9', hash: h('block') } };
     const answered = { kind: 'answered', status: 200, results: [{ hash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, block: { number: 9n, hash: h('block') } } }] };
-    serve(results([{ orderHash: A, status: 'stopped', handOff }]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped', handOff }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual(answered);
-    serve(results([{ orderHash: A, status: 'stopped', handOff, note: 'a later field' }]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped', handOff, note: 'a later field' }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0]: a key this client does not know, "note"' });
-    serve(results([{ orderHash: A, status: 'stopped', handOff: { ...handOff, note: 'a later field' } }]));
+    serve(STOPS, results([{ orderHash: A, status: 'stopped', handOff: { ...handOff, note: 'a later field' } }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0].handOff: a key this client does not know, "note"' });
     // Outside those two objects the interface's rule holds: the stop's envelope with a key of no known name is read.
-    serve({ status: 200, body: { account: ACCOUNT, results: [{ orderHash: A, status: 'stopped', handOff }], note: 'a later field' } });
+    serve(STOPS, { status: 200, body: { account: ACCOUNT, results: [{ orderHash: A, status: 'stopped', handOff }], note: 'a later field' } });
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual(answered);
   });
 
@@ -331,7 +342,7 @@ describe('stop', () => {
       [results([{ orderHash: B, status: 'stopped' }, { orderHash: A, status: 'stopped' }]), 'result 0 is not for the hash asked there'],
     ];
     for (const [r, detail] of cases) {
-      serve(r as Reply);
+      serve(STOPS, r as Reply);
       expect(await client().stop(ACCOUNT, [A, B], SIGNATURE)).toEqual({ kind: 'unresolved', status: 200, code: null, detail });
     }
   });
@@ -349,31 +360,31 @@ describe('stop', () => {
       [{ orderHash: A, status: 'stopped', handOff: { state: 'sent', bet: BET } }, 'stop.results[0].handOff: no txHash'],
     ];
     for (const [row, detail] of cases) {
-      serve(results([row]));
+      serve(STOPS, results([row]));
       expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail });
     }
   });
 
   it("the message's refusals at their statuses are refused; 429 is held; every 5xx is unresolved; a dropped answer is unresolved", async () => {
     for (const [code, status] of STOP_REFUSALS) {
-      serve(refusal(status, code));
+      serve(STOPS, refusal(status, code));
       expect(await client().stop(ACCOUNT, [A], SIGNATURE), code).toEqual({ kind: 'refused', status, code });
     }
-    serve(refusal(422, 'UNKNOWN_GAME'));
+    serve(STOPS, refusal(422, 'UNKNOWN_GAME'));
     expect((await client().stop(ACCOUNT, [A], SIGNATURE)).kind).toBe('unexpected');
-    serve(refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'account', retryAfterSeconds: 3 }));
+    serve(STOPS, refusal(429, 'RATE_LIMIT_EXCEEDED', { budget: 'account', retryAfterSeconds: 3 }));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'held', status: 429, budget: 'account', retryAfterSeconds: 3 });
     for (const code of ['CHAIN_UNREACHABLE', 'DATABASE_UNREADABLE', 'INTERNAL_ERROR']) {
-      serve(refusal(code === 'INTERNAL_ERROR' ? 500 : 503, code));
+      serve(STOPS, refusal(code === 'INTERNAL_ERROR' ? 500 : 503, code));
       expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toMatchObject({ kind: 'unresolved', code });
     }
-    serve('drop');
+    serve(STOPS, 'drop');
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unresolved', status: null, code: null, detail: 'no answer from the courier' });
   });
 
   it('not sent: more than 100 hashes (100 are sent), none, one twice, more than 16 originals (16 are sent), an original naming no hash of the message, and a body over 32,768 bytes', async () => {
     const many = Array.from({ length: 101 }, (_, i) => h(`hash ${i}`));
-    serve(results(many.slice(0, 100).map((x) => ({ orderHash: x, status: 'stopped' }))));
+    serve(STOPS, results(many.slice(0, 100).map((x) => ({ orderHash: x, status: 'stopped' }))));
     expect((await client().stop(ACCOUNT, many.slice(0, 100), SIGNATURE)).kind).toBe('answered');
     expect(seen.length).toBe(1);
     const originals = (n: number) => many.slice(0, n).map((x) => ({ orderHash: x, order: ORDER, signature: SIGNATURE }));
@@ -395,43 +406,43 @@ describe('stop', () => {
 
 describe('record', () => {
   it('the record of the hash asked, its fields hashing to it; for another hash, or fields that do not hash to it, unexpected', async () => {
-    serve({ status: 200, body: recordWire() });
+    serve(RECORD, { status: 200, body: recordWire() });
     expect(await client().record(HASH)).toMatchObject({ kind: 'record', status: 200, record: { orderHash: HASH, order: ORDER } });
     expect(seen[0]?.path).toBe(`${SECRET_PATH}/v1/orders/${HASH}`);
-    serve({ status: 200, body: recordWire() });
+    serve(`GET /v1/orders/${h('another order')}`, { status: 200, body: recordWire() });
     expect(await client().record(h('another order'))).toEqual({ kind: 'unexpected', status: 200, detail: 'the record is for another hash' });
-    serve({ status: 200, body: recordWire({ order: { ...orderToWire(ORDER), oddsTick: 201 } }) });
+    serve(RECORD, { status: 200, body: recordWire({ order: { ...orderToWire(ORDER), oddsTick: 201 } }) });
     expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 200, detail: "the record's ten fields do not hash to its hash" });
   });
 
   it('the record of the order asked, whole, with only its own hash changed: unexpected; the same record with its own hash is the record', async () => {
-    serve({ status: 200, body: recordWire() });
+    serve(RECORD, { status: 200, body: recordWire() });
     expect(await client().record(HASH)).toMatchObject({ kind: 'record', status: 200, record: { orderHash: HASH, order: ORDER } });
     // Its ten fields still hash to the hash asked: only the hash it gives for itself is another.
-    serve({ status: 200, body: recordWire({ orderHash: h('another order') }) });
+    serve(RECORD, { status: 200, body: recordWire({ orderHash: h('another order') }) });
     expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 200, detail: 'the record is for another hash' });
   });
 
   it("stopped ahead; the courier's UNKNOWN_ORDER is unknown; another 404 is unexpected; a 503 is unresolved; a malformed hash is not sent", async () => {
-    serve({ status: 200, body: { orderHash: HASH, state: 'stopped ahead', stoppedAt: '2026-12-03T23:01:00.000Z' } });
+    serve(RECORD, { status: 200, body: { orderHash: HASH, state: 'stopped ahead', stoppedAt: '2026-12-03T23:01:00.000Z' } });
     expect(await client().record(HASH)).toEqual({ kind: 'stoppedAhead', status: 200, stoppedAt: '2026-12-03T23:01:00.000Z' });
-    serve(refusal(404, 'UNKNOWN_ORDER'));
+    serve(RECORD, refusal(404, 'UNKNOWN_ORDER'));
     expect(await client().record(HASH)).toEqual({ kind: 'unknown', status: 404 });
-    serve(refusal(404, 'NOT_FOUND'));
+    serve(RECORD, refusal(404, 'NOT_FOUND'));
     expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "NOT_FOUND"' });
-    serve(refusal(503, 'DATABASE_UNREADABLE'));
+    serve(RECORD, refusal(503, 'DATABASE_UNREADABLE'));
     expect(await client().record(HASH)).toMatchObject({ kind: 'unresolved', status: 503, code: 'DATABASE_UNREADABLE' });
     expect(await client().record('0x1234' as Hex)).toEqual({ kind: 'notSent', detail: 'not 0x and 64 hex characters' });
   });
 
   it("a bet's record: its turn only while queued, its verdict from the list, its Cross; anything else unexpected", async () => {
     const bet = (over: Record<string, unknown>) => ({ status: 200, body: recordWire({ role: 'take', state: 'queued', turn: 'waiting', cross: null, ...over }) }) as Reply;
-    serve(bet({}));
+    serve(RECORD, bet({}));
     expect(await client().record(HASH)).toMatchObject({ kind: 'record', record: { role: 'take', state: 'queued', bet: { turn: 'waiting', verdict: null, cross: null } } });
-    serve(bet({ state: 'refused', turn: undefined, verdict: { code: 'NO_DEPTH', error: 'A sentence.', block: null, at: 'x' } }));
+    serve(RECORD, bet({ state: 'refused', turn: undefined, verdict: { code: 'NO_DEPTH', error: 'A sentence.', block: null, at: 'x' } }));
     // A key whose value is undefined is left out of the JSON: no turn.
     expect(await client().record(HASH)).toMatchObject({ kind: 'record', record: { state: 'refused', bet: { turn: null, verdict: 'NO_DEPTH' } } });
-    serve(bet({ state: 'confirmed', turn: undefined, cross: { state: 'confirmed', handOffs: 1, txHash: h('tx') } }));
+    serve(RECORD, bet({ state: 'confirmed', turn: undefined, cross: { state: 'confirmed', handOffs: 1, txHash: h('tx') } }));
     expect(await client().record(HASH)).toMatchObject({ kind: 'record', record: { bet: { cross: { state: 'confirmed', txHash: h('tx') } } } });
     const faults: Array<[Record<string, unknown>, string]> = [
       [{ state: 'refused', turn: undefined, verdict: { code: 'MADE_UP' } }, 'record.verdict.code: a value this client does not know, "MADE_UP"'],
@@ -441,7 +452,7 @@ describe('record', () => {
       [{ state: 'sent', turn: undefined, cross: { state: 'landed' } }, 'record.cross.state: a value this client does not know, "landed"'],
     ];
     for (const [over, detail] of faults) {
-      serve(bet(over));
+      serve(RECORD, bet(over));
       expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 200, detail });
     }
   });
@@ -467,7 +478,7 @@ describe('the book', () => {
   });
 
   it("a game's page, every field kept: the block and the final block with their hashes and times, each market's counts, the bound, more, the cursor and the limit", async () => {
-    serve({ status: 200, body: gameWire() });
+    serve(`GET /v1/book?gameId=7&after=${SCORER}%3A35&limit=2`, { status: 200, body: gameWire() });
     const a = await client().bookGame(GAME, { scorer: SCORER, lineTicks: 35 }, 2);
     expect(seen[0]?.path).toBe(`${SECRET_PATH}/v1/book?gameId=7&after=${SCORER}%3A35&limit=2`);
     expect(a).toEqual({
@@ -488,10 +499,10 @@ describe('the book', () => {
   });
 
   it("the probe pair for a game's page: its keys in another order are read the same; one renamed is unexpected; then each fault of identity, of its size or of its cursor", async () => {
-    serve({ status: 200, body: Object.fromEntries(Object.entries(gameWire()).reverse()) });
+    serve(GAME_PAGE, { status: 200, body: Object.fromEntries(Object.entries(gameWire()).reverse()) });
     expect((await client().bookGame(GAME, null, 2)).kind).toBe('page');
     const { markets, ...rest } = gameWire();
-    serve({ status: 200, body: { ...rest, market_list: markets } });
+    serve(GAME_PAGE, { status: 200, body: { ...rest, market_list: markets } });
     expect(await client().bookGame(GAME, null, 2)).toEqual({ kind: 'unexpected', status: 200, detail: 'book: no markets' });
     const faults: Array<[Record<string, unknown>, string]> = [
       [{ gameId: '8' }, 'book.gameId: the page is for game 8, not 7'],
@@ -503,16 +514,16 @@ describe('the book', () => {
       [{ markets: [...gameWire().markets, { scorer: SCORER, lineTicks: 35, marketKey: marketKeyOf(GAME, SCORER, 35), live: { A: count(0), B: count(0) } }] }, 'book.markets: 3 markets on a page of 2'],
     ];
     for (const [over, detail] of faults) {
-      serve({ status: 200, body: gameWire(over) });
+      serve(GAME_PAGE, { status: 200, body: gameWire(over) });
       expect(await client().bookGame(GAME, null, 2)).toEqual({ kind: 'unexpected', status: 200, detail });
     }
   });
 
   it("a game's page wholly another game's, its market keys that game's own: unexpected; the game asked is a page", async () => {
-    serve({ status: 200, body: gameWire() });
+    serve(GAME_PAGE, { status: 200, body: gameWire() });
     expect((await client().bookGame(GAME, null, 2)).kind).toBe('page');
     const markets = gameWire().markets.map((m) => ({ ...m, marketKey: marketKeyOf(8n, m.scorer, m.lineTicks) }));
-    serve({ status: 200, body: gameWire({ gameId: '8', markets }) });
+    serve(GAME_PAGE, { status: 200, body: gameWire({ gameId: '8', markets }) });
     expect(await client().bookGame(GAME, null, 2)).toEqual({ kind: 'unexpected', status: 200, detail: 'book.gameId: the page is for game 8, not 7' });
   });
 
@@ -556,7 +567,7 @@ describe('the book', () => {
   });
 
   it("a market's page: both sides, each with its quotes, counters, end and cursor, and each account seen at the block", async () => {
-    serve({ status: 200, body: marketWire({ A: sideWire('A'), B: sideWire('B', { endedBy: 'bound', next: { oddsTick: 250, recordNumber: 99 }, scanned: 2000 }) }) });
+    serve(marketRoute(null), { status: 200, body: marketWire({ A: sideWire('A'), B: sideWire('B', { endedBy: 'bound', next: { oddsTick: 250, recordNumber: 99 }, scanned: 2000 }) }) });
     const a = await client().bookMarket(GAME, SCORER, 0, null);
     expect(seen[0]?.path).toBe(`${SECRET_PATH}/v1/book?gameId=7&scorer=${SCORER}&lineTicks=0&limit=50`);
     expect(a.kind).toBe('page');
@@ -571,7 +582,7 @@ describe('the book', () => {
   });
 
   it("one side asked: only that side, and its page with the side's own cursor and counts; the cursor goes in the query", async () => {
-    serve({ status: 200, body: marketWire({ B: sideWire('B', { endedBy: null, next: { oddsTick: 192, recordNumber: 2 }, limit: 2 }) }) });
+    serve(marketRoute('B', '&after=190%3A0&limit=2'), { status: 200, body: marketWire({ B: sideWire('B', { endedBy: null, next: { oddsTick: 192, recordNumber: 2 }, limit: 2 }) }) });
     const a = await client().bookMarket(GAME, SCORER, 0, 'B', { oddsTick: 190, recordNumber: 0 }, 2);
     expect(seen[0]?.path).toBe(`${SECRET_PATH}/v1/book?gameId=7&scorer=${SCORER}&lineTicks=0&side=B&after=190%3A0&limit=2`);
     expect(a).toMatchObject({ kind: 'page', page: { side: 'B', endedBy: null, next: { oddsTick: 192, recordNumber: 2 }, limit: 2 } });
@@ -579,7 +590,7 @@ describe('the book', () => {
   });
 
   it("the probe pair for a market's page, then each fault: a side not asked or missing, a quote on the wrong side, an end unknown, a cursor where the book ended or none where it did not, a field missing, another market, another game, a market key not its own, a side named under another, a limit not the one asked, one account twice, and more quotes than the limit", async () => {
-    serve({ status: 200, body: Object.fromEntries(Object.entries(marketWire({ A: Object.fromEntries(Object.entries(sideWire('A')).reverse()) })).reverse()) });
+    serve(marketRoute('A'), { status: 200, body: Object.fromEntries(Object.entries(marketWire({ A: Object.fromEntries(Object.entries(sideWire('A')).reverse()) })).reverse()) });
     expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
     // One account under two spellings of its address: the same account twice.
     const TWICE = getAddress(`0x${'ab'.repeat(20)}`);
@@ -600,27 +611,27 @@ describe('the book', () => {
       [marketWire({ A: sideWire('A') }, { accounts: { [TWICE.toLowerCase()]: seen, [TWICE]: seen } }), 'A', 'book.accounts: one account twice'],
     ];
     for (const [body, side, detail] of faults) {
-      serve({ status: 200, body });
+      serve(marketRoute(side), { status: 200, body });
       expect(await client().bookMarket(GAME, SCORER, 0, side)).toEqual({ kind: 'unexpected', status: 200, detail });
     }
     // A side's page holding more quotes than the limit asked.
-    serve({ status: 200, body: marketWire({ A: sideWire('A', { limit: 1 }) }) });
+    serve(marketRoute('A', '&limit=1'), { status: 200, body: marketWire({ A: sideWire('A', { limit: 1 }) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A', null, 1)).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.quotes: 2 quotes on a page of 1' });
-    serve(refusal(503, 'CHAIN_UNREACHABLE'));
+    serve(marketRoute('A'), refusal(503, 'CHAIN_UNREACHABLE'));
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'unresolved', status: 503, code: 'CHAIN_UNREACHABLE' });
   });
 
   it("a market's page wholly another game's, its market key that game's own: unexpected; the game asked is a page", async () => {
-    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A') }) });
     expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
-    serve({ status: 200, body: marketWire({ A: sideWire('A') }, { gameId: '8', market: { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(8n, SCORER, 0) } }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A') }, { gameId: '8', market: { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(8n, SCORER, 0) } }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.gameId: the page is for game 8, not 7' });
   });
 
   it("one side asked, and the page holds both: unexpected; the page with that side alone is a page", async () => {
-    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A') }) });
     expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
-    serve({ status: 200, body: marketWire({ A: sideWire('A'), B: sideWire('B') }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A'), B: sideWire('B') }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.B: present, not asked' });
   });
 
@@ -629,20 +640,20 @@ describe('the book', () => {
   // cheaply.
   it('a side the bound ended with no cursor: unexpected; the bound with its cursor, and the book with none, are each a page', async () => {
     const bounded = { endedBy: 'bound', scanned: 2000, next: { oddsTick: 250, recordNumber: 99 } };
-    serve({ status: 200, body: marketWire({ A: sideWire('A', bounded) }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A', bounded) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'bound', next: { oddsTick: 250, recordNumber: 99 } } });
-    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A') }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'book', next: null } });
-    serve({ status: 200, body: marketWire({ A: sideWire('A', { ...bounded, next: null }) }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A', { ...bounded, next: null }) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.next: absent where the bound ended the side' });
   });
 
   it("a side the book ended though its scan reached the page's bound: unexpected; one row short of the bound, the book; at the bound, the bound", async () => {
-    serve({ status: 200, body: marketWire({ A: sideWire('A', { scanned: 1999 }) }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A', { scanned: 1999 }) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'book', scanned: 1999 } });
-    serve({ status: 200, body: marketWire({ A: sideWire('A', { endedBy: 'bound', scanned: 2000, next: { oddsTick: 250, recordNumber: 99 } }) }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A', { endedBy: 'bound', scanned: 2000, next: { oddsTick: 250, recordNumber: 99 } }) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'bound', scanned: 2000 } });
-    serve({ status: 200, body: marketWire({ A: sideWire('A', { scanned: 2000 }) }) });
+    serve(marketRoute('A'), { status: 200, body: marketWire({ A: sideWire('A', { scanned: 2000 }) }) });
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.endedBy: the book, where 2000 rows were scanned of a bound of 2000' });
   });
 });
@@ -671,18 +682,19 @@ describe('status', () => {
   };
 
   it("the courier's set and its published reporters; the set compared field by field with the program's own", async () => {
-    serve({ status: 200, body: { run: null, set: setWire, published: { reporters: [address(20).toLowerCase()] }, bounds: {} } });
+    serve(STATUS, { status: 200, body: { run: null, set: setWire, published: { reporters: [address(20).toLowerCase()] }, bounds: {} } });
     const a = await client().status();
     expect(a).toMatchObject({ kind: 'status', reporters: [address(20)], set: { chainId: 31337, entryId: 1n, coinDecimals: 6, readAt: { number: 4n } } });
+    expect(seen.map((s) => [s.method, s.path])).toEqual([['GET', `${SECRET_PATH}/v1/status`]]);
     if (a.kind !== 'status') return;
     const ours = { entry: 1n, chainId: 31337, commit: COMMIT, coinDecimals: 6, core: address(2), markets: address(3), positions: address(4), matching: MATCHING, moneyline: address(6), spread: address(7), total: address(8), relay: address(9), coin: address(10), games: address(11), timelock: address(12) };
     expect(setDifferences(a.set, ours as never, address(1))).toEqual([]);
     expect(setDifferences(a.set, { ...ours, coin: address(99), entry: 2n } as never, address(1))).toEqual(['entryId', 'coin']);
     const { relay: _gone, ...noRelay } = setWire;
-    serve({ status: 200, body: { set: noRelay, published: { reporters: [] } } });
+    serve(STATUS, { status: 200, body: { set: noRelay, published: { reporters: [] } } });
     expect(await client().status()).toEqual({ kind: 'unexpected', status: 200, detail: 'status.set: no relay' });
     // The commit is 20 bytes: a 32-byte value in its place is not read as one.
-    serve({ status: 200, body: { set: { ...setWire, commit: h('commit') }, published: { reporters: [] } } });
+    serve(STATUS, { status: 200, body: { set: { ...setWire, commit: h('commit') }, published: { reporters: [] } } });
     expect(await client().status()).toEqual({ kind: 'unexpected', status: 200, detail: 'status.set.commit: not 20 bytes' });
   });
 });
@@ -696,19 +708,19 @@ describe("no detail carries the courier's URL", () => {
     expect(base).toContain('127.0.0.1');
     expect(base.length).toBeGreaterThan(40);
     const answers = [];
-    serve(refusal(404, segment));
+    serve(DOOR, refusal(404, segment));
     answers.push(await client().post('rest', ORDER, SIGNATURE));
-    serve(refusal(404, base));
+    serve(DOOR, refusal(404, base));
     answers.push(await client().post('rest', ORDER, SIGNATURE));
-    serve(refusal(503, base));
+    serve(RECORD, refusal(503, base));
     answers.push(await client().record(HASH));
-    serve(refusal(404, url.host));
+    serve(RECORD, refusal(404, url.host));
     answers.push(await client().record(HASH));
-    serve({ status: 200, body: { account: ACCOUNT, results: [{ orderHash: HASH, status: base }] } });
+    serve(STOPS, { status: 200, body: { account: ACCOUNT, results: [{ orderHash: HASH, status: base }] } });
     answers.push(await client().stop(ACCOUNT, [HASH], SIGNATURE));
     // A market's page read as far as its side's end, which holds the URL's path segment.
     const market = { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(7n, SCORER, 0) };
-    serve({ status: 200, body: { gameId: '7', market, sides: { A: { side: 'A', quotes: [], limit: 50, endedBy: segment, next: null } } } });
+    serve(marketRoute('A'), { status: 200, body: { gameId: '7', market, sides: { A: { side: 'A', quotes: [], limit: 50, endedBy: segment, next: null } } } });
     answers.push(await client().bookMarket(7n, SCORER, 0, 'A'));
     expect(answers).toEqual([
       { kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "[url hidden]"' },
@@ -723,9 +735,14 @@ describe("no detail carries the courier's URL", () => {
     expect(text).not.toContain('127.0.0.1');
     expect(text).not.toContain(url.port);
     // The bounded diagnostic stays: a value with no part of the URL is named, cleaned and cut as before.
-    serve(refusal(404, 'SOMETHING_NEW'));
+    serve(DOOR, refusal(404, 'SOMETHING_NEW'));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "SOMETHING_NEW"' });
-    serve(refusal(404, `A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_${'X'.repeat(10)}`));
+    serve(DOOR, refusal(404, `A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_${'X'.repeat(10)}`));
     expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_XXX…"' });
+  });
+
+  it('a value with marks other than the plain ones: named with each mark as "?"', async () => {
+    serve(DOOR, refusal(404, 'A "CODE" <with> marks/and{more}'));
+    expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "A ?CODE? ?with? marks?and?more?"' });
   });
 });

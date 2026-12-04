@@ -17,12 +17,11 @@ import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 import { getAddress, isAddress, type Address } from 'viem';
 
+import { cleaned, CUT_MARK } from '../detail/index.js';
+
 type EnvLike = Record<string, string | undefined>;
 
 const HIDDEN = '[url hidden]';
-
-/** The mark a detail puts where it cut a remote value short. */
-const CUT = '…';
 
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -33,9 +32,6 @@ function decoded(s: string): string {
     return s;
   }
 }
-
-/** A value as a detail shows it: every character but letters, digits, space, `_`, `.`, `:` and `-` as `?`. */
-const cleaned = (s: string): string => s.replace(/[^A-Za-z0-9 _.:-]/g, '?');
 
 /** A URL that never prints itself. `reveal()` is the one way to its text. */
 export class Url {
@@ -56,7 +52,7 @@ export class Url {
     if (forms.length === 0) return text;
     // One pass, leftmost first: a start of a part just before the cut's mark, else a whole part, longest first.
     const starts = [...new Set(forms.flatMap((f) => Array.from({ length: f.length - 1 }, (_, i) => f.slice(0, f.length - 1 - i))))].sort((a, b) => b.length - a.length);
-    const cut = starts.length === 0 ? [] : [`(?:${starts.map(escaped).join('|')})(?=${CUT})`];
+    const cut = starts.length === 0 ? [] : [`(?:${starts.map(escaped).join('|')})(?=${CUT_MARK})`];
     return text.replace(new RegExp([...cut, ...forms.map(escaped)].join('|'), 'gi'), HIDDEN);
   }
 

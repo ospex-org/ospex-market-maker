@@ -7,6 +7,10 @@
 
 import { getAddress, isAddress, type Address, type Hex } from 'viem';
 
+import { clip } from '../detail/index.js';
+
+export { clip };
+
 export class Shape extends Error {
   constructor(readonly detail: string) {
     super(detail);
@@ -16,13 +20,6 @@ export class Shape extends Error {
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,77})$/;
 const UINT256_MAX = 2n ** 256n - 1n;
-
-/** A value from the courier, cleaned for a detail: letters, digits and a few marks, at most 40 characters. */
-export function clip(value: unknown): string {
-  if (typeof value !== 'string') return value === null ? 'null' : typeof value;
-  const clean = value.replace(/[^A-Za-z0-9 _.:-]/g, '?');
-  return JSON.stringify(clean.length > 40 ? `${clean.slice(0, 40)}…` : clean);
-}
 
 export function isHash(value: unknown): value is Hex {
   return typeof value === 'string' && HASH.test(value);

@@ -249,7 +249,7 @@ describe('readHandStep', () => {
     const data = encodeFunctionData({ abi: matchingAbi(), functionName: 'cancelAll', args: [rig.accounts.maker.address] } as never);
     // The stranger may not cancel the maker's orders: sent with its gas given, it is mined and reverts.
     const hash = await rig.wallet(rig.accounts.stranger).sendTransaction({ to: rig.addresses.matching, data, gas: 300_000n });
-    const receipt = await rawReceipt(rig, hash);
+    const receipt = await receiptOnceMined(hash);
     expect(receipt.status).toBe('0x0');
     const a = await readHandStep(nodeFor(rig.url), set, rig.accounts.maker.address, hash);
     expect(a).toMatchObject({ kind: 'failed', receipt: { status: 0, transactionHash: hash.toLowerCase() } });
@@ -343,3 +343,16 @@ describe('readHandStep', () => {
     expect(renamed).toEqual({ kind: 'incomplete', detail: 'eth_getTransactionReceipt: the receipt is malformed or another' });
   });
 });
+
+/**
+ * The wallet's send can return before the node has the transaction's receipt: read the receipt until it is there, at
+ * most 200 reads 10 ms apart, then fail naming the hash.
+ */
+async function receiptOnceMined(hash: Hex): Promise<Awaited<ReturnType<typeof rawReceipt>>> {
+  for (let i = 0; i < 200; i++) {
+    const receipt = (await rawReceipt(rig, hash)) as Awaited<ReturnType<typeof rawReceipt>> | null;
+    if (receipt !== null) return receipt;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`no receipt for ${hash} after 200 reads`);
+}

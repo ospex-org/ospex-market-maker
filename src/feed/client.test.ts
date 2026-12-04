@@ -457,6 +457,11 @@ describe("no detail carries the feed's URL", () => {
     next = { status: 500, raw: JSON.stringify({ code: `A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_${'X'.repeat(10)}` }) };
     expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 500, detail: 'HTTP 500 with code "A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_XXX…"' });
   });
+
+  it('a value with marks other than the plain ones: named with each mark as "?"', async () => {
+    next = { status: 500, raw: JSON.stringify({ code: 'A "CODE" <with> marks/and{more}' }) };
+    expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 500, detail: 'HTTP 500 with code "A ?CODE? ?with? marks?and?more?"' });
+  });
 });
 
 describe('times', () => {

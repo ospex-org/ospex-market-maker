@@ -100,4 +100,3 @@ describe('a stop of a quote a Cross names past the gate', () => {
     expect((await w.final(bet as string)).state).toBe('confirmed');
   });
 });
-

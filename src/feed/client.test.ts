@@ -88,7 +88,7 @@ const EXAMPLE_D = `{
 const rowD = (): Record<string, unknown> => JSON.parse(EXAMPLE_D) as Record<string, unknown>;
 const oddsA = (): Record<string, unknown> => JSON.parse(EXAMPLE_A) as Record<string, unknown>;
 
-type Reply = { status: number; raw: string } | 'drop' | 'silent';
+type Reply = { status: number; raw: string; headers?: Record<string, string> } | 'drop' | 'silent';
 
 /** The fake's books: by the decoded key, its row and its numbers. A key with no entry gets the feed's 404. */
 let rows = new Map<string, string>();
@@ -103,6 +103,12 @@ let base = '';
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const raw = req.url ?? '';
   seen.push(raw);
+  // The feed's two routes are GET only: any other method is answered 405, whatever the case planned.
+  if (req.method !== 'GET') {
+    res.writeHead(405);
+    res.end();
+    return;
+  }
   const reply = next;
   next = null;
   if (reply === 'silent') return;
@@ -110,8 +116,8 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.socket?.destroy();
     return;
   }
-  const send = (r: { status: number; raw: string }) => {
-    res.writeHead(r.status, { 'content-type': 'application/json' });
+  const send = (r: { status: number; raw: string; headers?: Record<string, string> }) => {
+    res.writeHead(r.status, { 'content-type': 'application/json', ...(r.headers ?? {}) });
     res.end(r.raw);
   };
   if (reply !== null) return send(reply);
@@ -198,8 +204,9 @@ describe('the key', () => {
     expect(await feed().gameRow(aliased)).toEqual({ kind: 'unreadable', status: 200, detail: 'row.gameId: the row is for another key' });
     expect(await feed().gameOdds(aliased)).toEqual({ kind: 'unreadable', status: 200, detail: 'odds.gameId: the numbers are for another key' });
     expect(seen).toEqual([`/made-up-key-0123456789/v1/games/${KEY}%00m2`, `/made-up-key-0123456789/v1/games/${KEY}%00m2/odds`]);
-    // The control: the key itself, through the same fake, is read.
+    // The control: the key itself, through the same fake, is read on both routes.
     expect((await feed().gameRow(KEY)).kind).toBe('row');
+    expect((await feed().gameOdds(KEY)).kind).toBe('odds');
   });
 
   it("only the answer's gameId another key, every other field the key's (its seat-3 id included): unreadable on both routes", async () => {
@@ -224,10 +231,26 @@ describe('the key', () => {
     expect(segments.map((s) => (s === undefined ? null : decodeURIComponent(s)))).toEqual(keys.flatMap((k) => [k, k]));
   });
 
-  it('an empty key, and one that cannot be encoded as text, are not sent', async () => {
-    expect(await feed().gameRow('')).toEqual({ kind: 'notSent', detail: 'the key is empty' });
-    expect(await feed().gameOdds('a\ud800')).toEqual({ kind: 'notSent', detail: 'the key is not text that can be encoded' });
+  it('an empty key, and one that cannot be encoded as text, are not sent on either route; the key itself is sent on both', async () => {
+    for (const read of [(k: string) => feed().gameRow(k), (k: string) => feed().gameOdds(k)]) {
+      expect(await read('')).toEqual({ kind: 'notSent', detail: 'the key is empty' });
+      expect(await read('a\ud800')).toEqual({ kind: 'notSent', detail: 'the key is not text that can be encoded' });
+    }
     expect(seen).toEqual([]);
+    // The control: the key itself, on both routes.
+    expect((await feed().gameRow(KEY)).kind).toBe('row');
+    expect((await feed().gameOdds(KEY)).kind).toBe('odds');
+  });
+
+  it('a key of "." or "..", which a URL resolves away, is not sent on either route; "..." is one segment, and is sent', async () => {
+    for (const key of ['.', '..']) {
+      expect(await feed().gameRow(key), key).toEqual({ kind: 'notSent', detail: 'the key is a dot segment, which a URL resolves away' });
+      expect(await feed().gameOdds(key), key).toEqual({ kind: 'notSent', detail: 'the key is a dot segment, which a URL resolves away' });
+    }
+    expect(seen).toEqual([]);
+    // The control: three dots are no dot segment. The request keeps its route, and the fake has no such game.
+    expect(await feed().gameRow('...')).toEqual({ kind: 'notFound', status: 404 });
+    expect(seen).toEqual(['/made-up-key-0123456789/v1/games/...']);
   });
 });
 
@@ -245,6 +268,14 @@ describe('the numbers', () => {
     // An away line that is not the negative of the home line is not read.
     odds.set(KEY, withSpread(-3.5, -3.5));
     expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 200, detail: 'odds.spread.awayLine: not the negative of homeLine' });
+  });
+
+  it('the spread at two different prices: the away price and the home price, each as served', async () => {
+    const body = oddsA();
+    const spread = (body.odds as { spread: Record<string, unknown> }).spread;
+    (body.odds as { spread: Record<string, unknown> }).spread = { ...spread, awayOddsAmerican: -105, homeOddsAmerican: -115 };
+    odds.set(KEY, JSON.stringify(body));
+    expect(await feed().gameOdds(KEY)).toMatchObject({ kind: 'odds', spread: { awayLine: 3.5, homeLine: -3.5, awayOddsAmerican: -105, homeOddsAmerican: -115 } });
   });
 
   it('one moneyline price null, the other kept; a null is never read as 0', async () => {
@@ -370,6 +401,61 @@ describe('the answers that are not a body', () => {
   it("a 404 that is not the feed's NOT_FOUND is unreadable, not notFound", async () => {
     next = { status: 404, raw: '{"error":"Route not found","code":"ROUTE"}' };
     expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 404, detail: 'HTTP 404 with code "ROUTE"' });
+  });
+
+  it("a fetch that fails with the feed's URL in its cause: no answer, and neither the URL nor the error's own words in it", async () => {
+    const failing: typeof fetch = async (input) => {
+      throw new TypeError('fetch failed', { cause: new Error(`connect ECONNREFUSED ${String(input)}`) });
+    };
+    const f = new FeedClient({ url: new Url(base), timeoutMs: 5_000, fetch: failing });
+    const answers = [await f.gameRow(KEY), await f.gameOdds(KEY)];
+    expect(JSON.stringify(answers)).not.toContain('made-up-key');
+    expect(JSON.stringify(answers)).not.toContain('ECONNREFUSED');
+    expect(answers).toEqual([
+      { kind: 'unreadable', status: null, detail: 'no answer from the feed' },
+      { kind: 'unreadable', status: null, detail: 'no answer from the feed' },
+    ]);
+  });
+
+  it("a redirect is no answer: a 302 to the key's own route is unreadable, and its target is never asked", async () => {
+    next = { status: 302, raw: '', headers: { location: `/made-up-key-0123456789/v1/games/${KEY}` } };
+    expect(await feed().gameRow(KEY)).toEqual({ kind: 'unreadable', status: null, detail: 'no answer from the feed' });
+    expect(seen).toEqual([`/made-up-key-0123456789/v1/games/${KEY}`]);
+  });
+});
+
+describe("no detail carries the feed's URL", () => {
+  it("a value the feed sends that echoes its URL, whole or a part, short or cut at 40 characters: the URL's parts are taken out of each detail; a value of no part is still named, and a cut is marked", async () => {
+    const url = new URL(base);
+    const segment = url.pathname.slice(1);
+    // The control: the URL the client uses holds the made-up key and the loopback address, and the whole is cut.
+    expect(segment).toBe('made-up-key-0123456789');
+    expect(base).toContain('127.0.0.1');
+    expect(base.length).toBeGreaterThan(40);
+    const answers = [];
+    next = { status: 404, raw: JSON.stringify({ error: 'A sentence.', code: segment }) };
+    answers.push(await feed().gameRow(KEY));
+    next = { status: 500, raw: JSON.stringify({ error: 'A sentence.', code: base }) };
+    answers.push(await feed().gameOdds(KEY));
+    next = { status: 429, raw: JSON.stringify({ code: url.host }) };
+    answers.push(await feed().gameOdds(KEY));
+    odds.set(KEY, EXAMPLE_A.replace('"market": "moneyline"', `"market": ${JSON.stringify(base)}`));
+    answers.push(await feed().gameOdds(KEY));
+    expect(answers).toEqual([
+      { kind: 'unreadable', status: 404, detail: 'HTTP 404 with code "[url hidden]"' },
+      { kind: 'unreadable', status: 500, detail: 'HTTP 500 with code "[url hidden]…"' },
+      { kind: 'unreadable', status: 429, detail: 'HTTP 429 with code "[url hidden]"' },
+      { kind: 'unreadable', status: 200, detail: 'odds.moneyline.market: "[url hidden]…"' },
+    ]);
+    const text = JSON.stringify(answers);
+    expect(text).not.toContain('made-up');
+    expect(text).not.toContain('127.0.0.1');
+    expect(text).not.toContain(url.port);
+    // The bounded diagnostic stays: a value with no part of the URL is named, cleaned, and cut with its mark.
+    next = { status: 500, raw: '{"code":"SOMETHING_NEW"}' };
+    expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 500, detail: 'HTTP 500 with code "SOMETHING_NEW"' });
+    next = { status: 500, raw: JSON.stringify({ code: `A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_${'X'.repeat(10)}` }) };
+    expect(await feed().gameOdds(KEY)).toEqual({ kind: 'unreadable', status: 500, detail: 'HTTP 500 with code "A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_XXX…"' });
   });
 });
 

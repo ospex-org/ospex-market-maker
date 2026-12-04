@@ -7,7 +7,12 @@
  * `unexpected`, with the value cleaned and cut short; it is never mapped to a known answer. A request this client
  * would not send (over a bound of the courier's) is `notSent`: nothing left this process.
  *
- * No answer carries the courier's URL, a body, or a transport error's own text.
+ * One narrowing of the interface: it allows an object a key this client does not know, and two objects here refuse
+ * one. A stop's result and a hand-off hold exactly the courier's keys, since on them a key's absence is itself the
+ * answer: a hand-off under another name must never read as "no hand-off". Any other key there is `unexpected`.
+ *
+ * No answer carries a body or a transport error's own text, and no detail carries the courier's URL: a value the
+ * courier sends can echo it, so each part of the URL is taken out of a detail before the answer is returned.
  */
 
 import { orderHash, type OspexOrder } from '@ospex/rules';
@@ -218,6 +223,10 @@ export class CourierClient {
    * and its ten fields; one that is not this order's is `notOurs`.
    */
   async post(role: 'rest', order: OspexOrder, signature: Hex): Promise<PostAnswer> {
+    return this.#hidden(await this.#post(role, order, signature));
+  }
+
+  async #post(role: 'rest', order: OspexOrder, signature: Hex): Promise<PostAnswer> {
     const body = JSON.stringify({ role, order: orderToWire(order), signature });
     if (bytes(body) > BOUNDS.orderBodyBytes) return { kind: 'notSent', detail: `the body is ${bytes(body)} bytes, over the courier's ${BOUNDS.orderBodyBytes}` };
     const ex = await this.#exchange('POST', '/v1/orders', body);
@@ -265,6 +274,10 @@ export class CourierClient {
    * message or one another names, a body over 32,768 bytes) it is not sent.
    */
   async stop(account: Address, hashes: readonly Hex[], signature: Hex, originals: readonly SignedOrder[] = []): Promise<StopAnswer> {
+    return this.#hidden(await this.#stop(account, hashes, signature, originals));
+  }
+
+  async #stop(account: Address, hashes: readonly Hex[], signature: Hex, originals: readonly SignedOrder[]): Promise<StopAnswer> {
     if (hashes.length < 1 || hashes.length > BOUNDS.stopHashes) return { kind: 'notSent', detail: `${hashes.length} hashes; a stop names 1 to ${BOUNDS.stopHashes}` };
     const asked = hashes.map((h) => (isHash(h) ? h.toLowerCase() : null));
     if (asked.some((h) => h === null)) return { kind: 'notSent', detail: 'a hash is not 0x and 64 hex characters' };
@@ -326,6 +339,10 @@ export class CourierClient {
    * is `stoppedAhead`; the courier's 404 `UNKNOWN_ORDER` is `unknown`, which resolves nothing about another courier.
    */
   async record(orderHashAsked: Hex): Promise<RecordAnswer> {
+    return this.#hidden(await this.#record(orderHashAsked));
+  }
+
+  async #record(orderHashAsked: Hex): Promise<RecordAnswer> {
     if (!isHash(orderHashAsked)) return { kind: 'notSent', detail: 'not 0x and 64 hex characters' };
     const asked = orderHashAsked.toLowerCase() as Hex;
     const ex = await this.#exchange('GET', `/v1/orders/${asked}`);
@@ -355,6 +372,10 @@ export class CourierClient {
 
   /** A game's page of markets that hold a live quote, from after the market given. */
   async bookGame(gameId: bigint, after: { scorer: Address; lineTicks: number } | null = null, limit: number = BOUNDS.gamePage): Promise<GameBookAnswer> {
+    return this.#hidden(await this.#bookGame(gameId, after, limit));
+  }
+
+  async #bookGame(gameId: bigint, after: { scorer: Address; lineTicks: number } | null, limit: number): Promise<GameBookAnswer> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > BOUNDS.gamePage) return { kind: 'notSent', detail: `limit ${limit}; a game's page is 1 to ${BOUNDS.gamePage}` };
     const query = new URLSearchParams({ gameId: gameId.toString() });
     if (after !== null) query.set('after', `${getAddress(after.scorer)}:${after.lineTicks}`);
@@ -365,6 +386,10 @@ export class CourierClient {
 
   /** One market's quotes, a page a side: both sides, or the side asked, from after its cursor. */
   async bookMarket(gameId: bigint, scorer: Address, lineTicks: number, side: Side | null, after: Cursor | null = null, limit: number = BOUNDS.marketPageSide): Promise<MarketBookAnswer> {
+    return this.#hidden(await this.#bookMarket(gameId, scorer, lineTicks, side, after, limit));
+  }
+
+  async #bookMarket(gameId: bigint, scorer: Address, lineTicks: number, side: Side | null, after: Cursor | null, limit: number): Promise<MarketBookAnswer> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > BOUNDS.marketPageSide) return { kind: 'notSent', detail: `limit ${limit}; a market's page is 1 to ${BOUNDS.marketPageSide} a side` };
     if (after !== null && side === null) return { kind: 'notSent', detail: 'a cursor goes with one side' };
     const query = new URLSearchParams({ gameId: gameId.toString(), scorer: getAddress(scorer), lineTicks: String(lineTicks) });
@@ -380,8 +405,17 @@ export class CourierClient {
 
   /** The courier's set and its published reporters. */
   async status(): Promise<StatusAnswer> {
+    return this.#hidden(await this.#status());
+  }
+
+  async #status(): Promise<StatusAnswer> {
     const ex = await this.#exchange('GET', '/v1/status');
     return this.#read(ex, (body) => ({ kind: 'status', status: 200, ...readStatus(body) }));
+  }
+
+  /** An answer whose detail has this courier's URL taken out: a value the courier sent can echo it. */
+  #hidden<T extends object>(answer: T): T {
+    return 'detail' in answer && typeof answer.detail === 'string' ? { ...answer, detail: this.#url.hide(answer.detail) } : answer;
   }
 
   /** A read's answer: a 200 read whole by `read`, or what else came. */

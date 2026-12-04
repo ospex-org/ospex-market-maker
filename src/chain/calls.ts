@@ -58,11 +58,6 @@ export function atHash(block: { hash: Hex }): { blockHash: Hex; requireCanonical
   return { blockHash: block.hash, requireCanonical: true };
 }
 
-/** Whether a node's error is a contract's refusal: JSON-RPC code 3, or the "execution reverted" message. */
-function isRevert(error: { code: number | null; message: string }): boolean {
-  return error.code === 3 || error.message.startsWith('execution reverted');
-}
-
 /** A view function at a block named by its hash. `what` names it in a failure's detail: the function, unless given. */
 export function viewAt<T>(abi: Abi, to: Address, functionName: string, args: readonly unknown[], at: { hash: Hex }, what: string = functionName): Call<T> {
   const data = encodeFunctionData({ abi, functionName, args } as never);
@@ -71,7 +66,7 @@ export function viewAt<T>(abi: Abi, to: Address, functionName: string, args: rea
     request: { method: 'eth_call', params: [{ to, data }, atHash(at)] },
     decode(answer) {
       if (answer.kind === 'error') {
-        if (isRevert(answer.error)) return { kind: 'reverted', data: answer.error.data ?? '0x' };
+        if (answer.error.reverted) return { kind: 'reverted', data: answer.error.data ?? '0x' };
         return { kind: 'failed', detail: `${what}: the node refused the call${answer.error.code === null ? '' : ` (code ${answer.error.code})`}` };
       }
       const out = hexData(answer.result);

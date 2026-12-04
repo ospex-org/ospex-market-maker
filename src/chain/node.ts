@@ -3,7 +3,10 @@
  * more. No retry, no redirect, no fallback. The caller sets the timeout and the
  * largest batch; this module invents neither. Every failure is a short detail
  * that names what failed and never the node's URL: an error thrown by `fetch`
- * is dropped whole, since its message can carry the URL.
+ * is dropped whole, since its message can carry the URL. So is the message of
+ * an error the node answers with: a node can write anything there, its own URL
+ * included. Of that error the answer keeps its code, its hex data, and whether
+ * it is a contract's refusal.
  */
 
 import type { Hex } from 'viem';
@@ -16,7 +19,8 @@ export interface RpcRequest {
 
 export interface RpcError {
   code: number | null;
-  message: string;
+  /** Whether the error is a contract's refusal: JSON-RPC code 3, or a message that begins "execution reverted". */
+  reverted: boolean;
   /** The revert data where the node gives it as hex; else null. */
   data: Hex | null;
 }
@@ -45,9 +49,10 @@ function record(v: unknown): Record<string, unknown> | null {
 function errorOf(v: unknown): RpcError {
   const e = record(v);
   const code = e !== null && typeof e.code === 'number' && Number.isInteger(e.code) ? e.code : null;
-  const message = e !== null && typeof e.message === 'string' ? e.message.slice(0, 200) : '';
+  // The message decides one thing, read here, and goes no further.
+  const reverted = code === 3 || (e !== null && typeof e.message === 'string' && e.message.startsWith('execution reverted'));
   const data = e !== null && typeof e.data === 'string' && HEX_DATA.test(e.data) ? (e.data.toLowerCase() as Hex) : null;
-  return { code, message, data };
+  return { code, reverted, data };
 }
 
 /** One answer object: its id, and its result or error. Null when it is not a JSON-RPC answer. */

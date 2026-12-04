@@ -6,7 +6,8 @@
  * served; a field that is absent makes the answer `unreadable`, never null, and nothing is defaulted. Times are read
  * as instants. A team served as the fallback the feed uses for a team it does not know is `teamUnknown`.
  *
- * No answer carries the feed's URL, a body, or a transport error's own text.
+ * No answer carries a body or a transport error's own text, and no detail carries the feed's URL: a value the feed
+ * sends can echo it, so each part of the URL is taken out of a detail before the answer is returned.
  */
 
 import type { Url } from '../settings/index.js';
@@ -101,10 +102,11 @@ class Fault extends Error {
   }
 }
 
-/** A served value, cleaned and cut short, for a detail: never more than 40 characters, and only plain ones. */
+/** A served value, cleaned and cut short, for a detail: never more than 40 characters, only plain ones, and a cut marked "…". */
 function clip(v: unknown): string {
   if (typeof v !== 'string') return v === null ? 'null' : typeof v;
-  return JSON.stringify(v.replace(/[^A-Za-z0-9 _.:-]/g, '?').slice(0, 40));
+  const clean = v.replace(/[^A-Za-z0-9 _.:-]/g, '?');
+  return JSON.stringify(clean.length > 40 ? `${clean.slice(0, 40)}…` : clean);
 }
 
 function obj(v: unknown, where: string): Record<string, unknown> {
@@ -203,6 +205,8 @@ type Exchange = { kind: 'answer'; status: number; body: unknown; json: boolean }
 /** The key as one path segment, every character the path would read as its own percent-encoded; or why it is not sent. */
 function segmentOf(key: string): string | NotSent {
   if (key === '') return { kind: 'notSent', detail: 'the key is empty' };
+  // The encoding leaves "." and ".." as they are, and a URL resolves them away: the request would leave its route.
+  if (key === '.' || key === '..') return { kind: 'notSent', detail: 'the key is a dot segment, which a URL resolves away' };
   try {
     return encodeURIComponent(key);
   } catch {
@@ -252,12 +256,13 @@ export class FeedClient {
     const s = ex.status;
     if (!ex.json) return { kind: 'unreadable', status: s, detail: `HTTP ${s}, and the answer is not JSON` };
     const code = typeof ex.body === 'object' && ex.body !== null && !Array.isArray(ex.body) ? (ex.body as Record<string, unknown>).code : undefined;
-    if (s === 404) return code === 'NOT_FOUND' ? { kind: 'notFound', status: 404 } : { kind: 'unreadable', status: 404, detail: `HTTP 404 with code ${clip(code)}` };
-    if (s !== 200) return { kind: 'unreadable', status: s, detail: `HTTP ${s}${code === undefined ? '' : ` with code ${clip(code)}`}` };
+    // A value the feed sent can echo the feed's URL: a detail that shows one has the URL's parts taken out.
+    if (s === 404) return code === 'NOT_FOUND' ? { kind: 'notFound', status: 404 } : { kind: 'unreadable', status: 404, detail: this.#url.hide(`HTTP 404 with code ${clip(code)}`) };
+    if (s !== 200) return { kind: 'unreadable', status: s, detail: this.#url.hide(`HTTP ${s}${code === undefined ? '' : ` with code ${clip(code)}`}`) };
     try {
       return read(ex.body);
     } catch (err) {
-      if (err instanceof Fault) return { kind: 'unreadable', status: 200, detail: err.detail };
+      if (err instanceof Fault) return { kind: 'unreadable', status: 200, detail: this.#url.hide(err.detail) };
       throw err;
     }
   }

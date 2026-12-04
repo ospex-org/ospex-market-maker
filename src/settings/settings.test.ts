@@ -223,6 +223,88 @@ describe('the URLs are never printed', () => {
   });
 });
 
+// Each way a URL prints, in a test of its own: the node URL from the file, and the one the environment gives in its
+// place. Each case first shows the URL it prints is the one in use.
+describe('each way a URL prints, alone', () => {
+  const env = { OSPEX_RPC_URL: 'https://made-up-env-node.invalid/made-up-env-key-not-real' };
+  const inUse = [
+    { s: parseSettings(minimal()), url: MADE_UP_NODE, key: 'made-up-key' },
+    { s: parseSettings(minimal(), env), url: env.OSPEX_RPC_URL, key: 'made-up-env-key' },
+  ];
+
+  it('String and a template give "[url hidden]"', () => {
+    for (const { s, url, key } of inUse) {
+      expect(s.nodeUrl.reveal()).toBe(url);
+      expect(String(s.nodeUrl)).toBe('[url hidden]');
+      expect(`${s.nodeUrl}`).toBe('[url hidden]');
+      expect(`${s.nodeUrl}`).not.toContain(key);
+    }
+  });
+
+  it('JSON gives "[url hidden]"', () => {
+    for (const { s, url, key } of inUse) {
+      expect(s.nodeUrl.reveal()).toBe(url);
+      expect(JSON.stringify(s.nodeUrl)).toBe('"[url hidden]"');
+      expect(JSON.stringify(s.nodeUrl)).not.toContain(key);
+    }
+  });
+
+  it('inspect gives "[url hidden]"', () => {
+    for (const { s, url, key } of inUse) {
+      expect(s.nodeUrl.reveal()).toBe(url);
+      expect(inspect(s.nodeUrl)).toBe('[url hidden]');
+      expect(inspect(s.nodeUrl)).not.toContain(key);
+    }
+  });
+});
+
+describe('Url.hide: a URL taken out of remote text', () => {
+  const u = new Url('https://made-up-user:made-up-pass@made-up-courier.invalid:8443/v9/made-up-key-0123/?token=made-up-token-456&x=1#made-up-frag');
+
+  it('the whole, the host, the user, the password, a path segment, a query name and value and the fragment, in any case', () => {
+    const text = [
+      'whole: https://made-up-user:made-up-pass@made-up-courier.invalid:8443/v9/made-up-key-0123/?token=made-up-token-456&x=1#made-up-frag',
+      'host: made-up-courier.invalid:8443',
+      'hostname: MADE-UP-COURIER.INVALID',
+      'user: made-up-user, password: made-up-pass',
+      'segment: Made-Up-Key-0123',
+      'query: token is made-up-token-456',
+      'fragment: made-up-frag',
+    ].join('\n');
+    const out = u.hide(text);
+    for (const part of ['made-up-user', 'made-up-pass', 'made-up-courier', 'made-up-key', 'made-up-token', 'made-up-frag']) expect(out.toLowerCase()).not.toContain(part);
+    expect(out).toBe(
+      [
+        'whole: [url hidden]',
+        'host: [url hidden]',
+        'hostname: [url hidden]',
+        'user: [url hidden], password: [url hidden]',
+        'segment: [url hidden]',
+        'query: [url hidden] is [url hidden]',
+        'fragment: [url hidden]',
+      ].join('\n'),
+    );
+  });
+
+  it('a part decoded, and a part as a detail shows it (every other character a "?")', () => {
+    const enc = new Url('https://made-up.invalid/made%20up%2Fkey?k=made-up%3Dvalue');
+    expect(enc.hide('decoded: made up/key and made-up=value')).toBe('decoded: [url hidden] and [url hidden]');
+    expect(enc.hide('as shown: "made up?key" and "made-up?value"')).toBe('as shown: "[url hidden]" and "[url hidden]"');
+  });
+
+  it('a part cut short by a detail: its start just before "…" is taken out; the same start elsewhere is not', () => {
+    expect(u.hide('code "made-up-key-01…"')).toBe('code "[url hidden]…"');
+    expect(u.hide('code "a value that ends in made-up-cou…"')).toBe('code "a value that ends in [url hidden]…"');
+    expect(u.hide('made-up-ke in the middle')).toBe('made-up-ke in the middle');
+  });
+
+  it('the control: text with no part of the URL comes back as it was, and the port alone is kept', () => {
+    const plain = 'HTTP 503 with code "SOMETHING_NEW", 8443 rows of a bound of 2000…';
+    expect(u.hide(plain)).toBe(plain);
+    expect(new Url('').hide(plain)).toBe(plain);
+  });
+});
+
 describe('loadSettings', () => {
   const dir = mkdtempSync(join(tmpdir(), 'v3-settings-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));

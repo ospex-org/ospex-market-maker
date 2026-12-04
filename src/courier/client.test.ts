@@ -56,6 +56,19 @@ interface Seen {
 }
 type Reply = { status: number; body?: unknown; raw?: string; headers?: Record<string, string> } | 'drop' | 'cut' | 'silent';
 
+/**
+ * The courier's routes at its pin, by method and path under the base. Any other request is answered as the courier
+ * answers it, 404 NOT_FOUND, whatever the case planned: a case passes only through the route its method names.
+ */
+const ROUTES: ReadonlyArray<readonly [string, RegExp]> = [
+  ['GET', /^\/v1\/status$/],
+  ['GET', /^\/v1\/book\?/],
+  ['POST', /^\/v1\/orders$/],
+  ['POST', /^\/v1\/stops$/],
+  ['GET', /^\/v1\/orders\/[^/?]+$/],
+];
+const routed = (s: Seen) => s.path.startsWith(SECRET_PATH) && ROUTES.some(([method, path]) => method === s.method && path.test(s.path.slice(SECRET_PATH.length)));
+
 let reply: (seen: Seen) => Reply = () => ({ status: 500 });
 let seen: Seen[] = [];
 let base = '';
@@ -65,7 +78,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   req.on('end', () => {
     const s: Seen = { method: req.method ?? '', path: req.url ?? '', body: Buffer.concat(chunks).toString('utf8') };
     seen.push(s);
-    const r = reply(s);
+    const r: Reply = routed(s) ? reply(s) : { status: 404, body: { error: 'Not found.', code: 'NOT_FOUND' } };
     if (r === 'silent') return;
     if (r === 'drop') {
       res.socket?.destroy();
@@ -220,6 +233,23 @@ describe('post', () => {
     expect(JSON.stringify(answers)).not.toContain('127.0.0.1');
   });
 
+  it("a fetch that fails with the courier's URL in its cause: unresolved, and neither the URL nor the error's own words in it", async () => {
+    const failing: typeof fetch = async (input) => {
+      throw new TypeError('fetch failed', { cause: new Error(`connect ECONNREFUSED ${String(input)}`) });
+    };
+    const c = new CourierClient({ url: new Url(base), timeoutMs: 5_000, chainId: CHAIN_ID, matching: MATCHING, fetch: failing });
+    const answers = [await c.post('rest', ORDER, SIGNATURE), await c.record(HASH), await c.status()];
+    expect(JSON.stringify(answers)).not.toContain('made-up-key');
+    expect(JSON.stringify(answers)).not.toContain('ECONNREFUSED');
+    expect(answers).toEqual(Array.from({ length: 3 }, () => ({ kind: 'unresolved', status: null, code: null, detail: 'no answer from the courier' })));
+  });
+
+  it('a redirect is no answer: a 307 from the door back to the door is unresolved, and the order is sent once', async () => {
+    serve((s) => (seen.length === 1 ? { status: 307, headers: { location: s.path } } : { status: 201, body: recordWire() }));
+    expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unresolved', status: null, code: null, detail: 'no answer from the courier' });
+    expect(seen.map((s) => [s.method, s.path])).toEqual([['POST', `${SECRET_PATH}/v1/orders`]]);
+  });
+
   it("a body over the courier's 8,192 bytes is not sent; one of exactly 8,192 is", async () => {
     serve({ status: 201, body: recordWire() });
     const frame = JSON.stringify({ role: 'rest', order: orderToWire(ORDER), signature: '' }).length;
@@ -275,6 +305,20 @@ describe('stop', () => {
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0]: a key this client does not know, "hand_off"' });
     serve(results([{ orderHash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, receiptBlock: { number: '9', hash: h('block') } } }]));
     expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0].handOff: a key this client does not know, "receiptBlock"' });
+  });
+
+  it("the interface's one narrowing: a stop's result and a hand-off with a key of no known name are unexpected, beside the same with the known keys answered; elsewhere such a key is allowed", async () => {
+    const handOff = { txHash: TX, state: 'pending', bet: BET, block: { number: '9', hash: h('block') } };
+    const answered = { kind: 'answered', status: 200, results: [{ hash: A, status: 'stopped', handOff: { txHash: TX, state: 'pending', bet: BET, block: { number: 9n, hash: h('block') } } }] };
+    serve(results([{ orderHash: A, status: 'stopped', handOff }]));
+    expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual(answered);
+    serve(results([{ orderHash: A, status: 'stopped', handOff, note: 'a later field' }]));
+    expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0]: a key this client does not know, "note"' });
+    serve(results([{ orderHash: A, status: 'stopped', handOff: { ...handOff, note: 'a later field' } }]));
+    expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual({ kind: 'unexpected', status: 200, detail: 'stop.results[0].handOff: a key this client does not know, "note"' });
+    // Outside those two objects the interface's rule holds: the stop's envelope with a key of no known name is read.
+    serve({ status: 200, body: { account: ACCOUNT, results: [{ orderHash: A, status: 'stopped', handOff }], note: 'a later field' } });
+    expect(await client().stop(ACCOUNT, [A], SIGNATURE)).toEqual(answered);
   });
 
   it('unresolved, never a partial success: another account, a result missing, one more, one twice, one for another hash, and two in another order', async () => {
@@ -358,6 +402,14 @@ describe('record', () => {
     expect(await client().record(h('another order'))).toEqual({ kind: 'unexpected', status: 200, detail: 'the record is for another hash' });
     serve({ status: 200, body: recordWire({ order: { ...orderToWire(ORDER), oddsTick: 201 } }) });
     expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 200, detail: "the record's ten fields do not hash to its hash" });
+  });
+
+  it('the record of the order asked, whole, with only its own hash changed: unexpected; the same record with its own hash is the record', async () => {
+    serve({ status: 200, body: recordWire() });
+    expect(await client().record(HASH)).toMatchObject({ kind: 'record', status: 200, record: { orderHash: HASH, order: ORDER } });
+    // Its ten fields still hash to the hash asked: only the hash it gives for itself is another.
+    serve({ status: 200, body: recordWire({ orderHash: h('another order') }) });
+    expect(await client().record(HASH)).toEqual({ kind: 'unexpected', status: 200, detail: 'the record is for another hash' });
   });
 
   it("stopped ahead; the courier's UNKNOWN_ORDER is unknown; another 404 is unexpected; a 503 is unresolved; a malformed hash is not sent", async () => {
@@ -456,6 +508,14 @@ describe('the book', () => {
     }
   });
 
+  it("a game's page wholly another game's, its market keys that game's own: unexpected; the game asked is a page", async () => {
+    serve({ status: 200, body: gameWire() });
+    expect((await client().bookGame(GAME, null, 2)).kind).toBe('page');
+    const markets = gameWire().markets.map((m) => ({ ...m, marketKey: marketKeyOf(8n, m.scorer, m.lineTicks) }));
+    serve({ status: 200, body: gameWire({ gameId: '8', markets }) });
+    expect(await client().bookGame(GAME, null, 2)).toEqual({ kind: 'unexpected', status: 200, detail: 'book.gameId: the page is for game 8, not 7' });
+  });
+
   const quoteWire = (side: 'A' | 'B', n: number, over: Record<string, unknown> = {}) => ({
     orderHash: h(`quote ${side} ${n}`),
     account: ACCOUNT,
@@ -549,6 +609,42 @@ describe('the book', () => {
     serve(refusal(503, 'CHAIN_UNREACHABLE'));
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'unresolved', status: 503, code: 'CHAIN_UNREACHABLE' });
   });
+
+  it("a market's page wholly another game's, its market key that game's own: unexpected; the game asked is a page", async () => {
+    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
+    serve({ status: 200, body: marketWire({ A: sideWire('A') }, { gameId: '8', market: { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(8n, SCORER, 0) } }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.gameId: the page is for game 8, not 7' });
+  });
+
+  it("one side asked, and the page holds both: unexpected; the page with that side alone is a page", async () => {
+    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
+    serve({ status: 200, body: marketWire({ A: sideWire('A'), B: sideWire('B') }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.B: present, not asked' });
+  });
+
+  // The pinned courier's book reader gives a side the bound ended the last row its scan returned as the cursor, and
+  // says the bound, not the book, ended a side whose scan reached the bound. Simulated: the rig cannot fill 2,000 rows
+  // cheaply.
+  it('a side the bound ended with no cursor: unexpected; the bound with its cursor, and the book with none, are each a page', async () => {
+    const bounded = { endedBy: 'bound', scanned: 2000, next: { oddsTick: 250, recordNumber: 99 } };
+    serve({ status: 200, body: marketWire({ A: sideWire('A', bounded) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'bound', next: { oddsTick: 250, recordNumber: 99 } } });
+    serve({ status: 200, body: marketWire({ A: sideWire('A') }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'book', next: null } });
+    serve({ status: 200, body: marketWire({ A: sideWire('A', { ...bounded, next: null }) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.next: absent where the bound ended the side' });
+  });
+
+  it("a side the book ended though its scan reached the page's bound: unexpected; one row short of the bound, the book; at the bound, the bound", async () => {
+    serve({ status: 200, body: marketWire({ A: sideWire('A', { scanned: 1999 }) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'book', scanned: 1999 } });
+    serve({ status: 200, body: marketWire({ A: sideWire('A', { endedBy: 'bound', scanned: 2000, next: { oddsTick: 250, recordNumber: 99 } }) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'page', page: { endedBy: 'bound', scanned: 2000 } });
+    serve({ status: 200, body: marketWire({ A: sideWire('A', { scanned: 2000 }) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.endedBy: the book, where 2000 rows were scanned of a bound of 2000' });
+  });
 });
 
 describe('status', () => {
@@ -588,5 +684,48 @@ describe('status', () => {
     // The commit is 20 bytes: a 32-byte value in its place is not read as one.
     serve({ status: 200, body: { set: { ...setWire, commit: h('commit') }, published: { reporters: [] } } });
     expect(await client().status()).toEqual({ kind: 'unexpected', status: 200, detail: 'status.set.commit: not 20 bytes' });
+  });
+});
+
+describe("no detail carries the courier's URL", () => {
+  it("a value the courier sends that echoes its URL, whole or a part, short or cut at 40 characters: the URL's parts are taken out of each detail; a value of no part is still named", async () => {
+    const url = new URL(base);
+    const segment = SECRET_PATH.slice(1);
+    // The control: the URL the client uses holds the made-up key and the loopback address, and the whole is cut.
+    expect(base).toContain('made-up-key');
+    expect(base).toContain('127.0.0.1');
+    expect(base.length).toBeGreaterThan(40);
+    const answers = [];
+    serve(refusal(404, segment));
+    answers.push(await client().post('rest', ORDER, SIGNATURE));
+    serve(refusal(404, base));
+    answers.push(await client().post('rest', ORDER, SIGNATURE));
+    serve(refusal(503, base));
+    answers.push(await client().record(HASH));
+    serve(refusal(404, url.host));
+    answers.push(await client().record(HASH));
+    serve({ status: 200, body: { account: ACCOUNT, results: [{ orderHash: HASH, status: base }] } });
+    answers.push(await client().stop(ACCOUNT, [HASH], SIGNATURE));
+    // A market's page read as far as its side's end, which holds the URL's path segment.
+    const market = { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(7n, SCORER, 0) };
+    serve({ status: 200, body: { gameId: '7', market, sides: { A: { side: 'A', quotes: [], limit: 50, endedBy: segment, next: null } } } });
+    answers.push(await client().bookMarket(7n, SCORER, 0, 'A'));
+    expect(answers).toEqual([
+      { kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "[url hidden]"' },
+      { kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "[url hidden]…"' },
+      { kind: 'unresolved', status: 503, code: null, detail: 'the courier answered HTTP 503 with code "[url hidden]…"' },
+      { kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "[url hidden]"' },
+      { kind: 'unexpected', status: 200, detail: 'stop.results[0].status: a value this client does not know, "[url hidden]…"' },
+      { kind: 'unexpected', status: 200, detail: 'book.sides.A.endedBy: a value this client does not know, "[url hidden]"' },
+    ]);
+    const text = JSON.stringify(answers);
+    expect(text).not.toContain('made-up');
+    expect(text).not.toContain('127.0.0.1');
+    expect(text).not.toContain(url.port);
+    // The bounded diagnostic stays: a value with no part of the URL is named, cleaned and cut as before.
+    serve(refusal(404, 'SOMETHING_NEW'));
+    expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "SOMETHING_NEW"' });
+    serve(refusal(404, `A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_${'X'.repeat(10)}`));
+    expect(await client().post('rest', ORDER, SIGNATURE)).toEqual({ kind: 'unexpected', status: 404, detail: 'HTTP 404 with code "A_CODE_OF_MORE_THAN_FORTY_CHARACTERS_XXX…"' });
   });
 });

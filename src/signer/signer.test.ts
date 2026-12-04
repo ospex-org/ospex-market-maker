@@ -200,9 +200,11 @@ describe("the keystore must be the settings' account", () => {
     expect((await unlockSigner(anvilKeystore, PASSPHRASE, account.toLowerCase() as Address)).address).toBe(account);
   });
 
-  it('the narrowing alone refuses another address too', async () => {
+  it('the narrowing alone refuses another address too, and takes its own', async () => {
     const unlocked = KeystoreSigner.fromPrivateKey(anvilKey(2));
     await expect(typedDataSigner(unlocked, privateKeyToAddress(anvilKey(3)))).rejects.toMatchObject({ reason: 'NOT_THE_ACCOUNT' });
+    // The control: the same unlocked signer, narrowed to its own address.
+    expect((await typedDataSigner(unlocked, privateKeyToAddress(anvilKey(2)))).address).toBe(privateKeyToAddress(anvilKey(2)));
   });
 });
 

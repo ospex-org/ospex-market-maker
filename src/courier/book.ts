@@ -170,9 +170,11 @@ function sidePage(value: unknown, where: string, side: Side, limit: number): Sid
     const n = obj(nextValue, `${where}.next`);
     next = { oddsTick: int(n, 'oddsTick', `${where}.next`, 0, 65_535), recordNumber: int(n, 'recordNumber', `${where}.next`, 0) };
   }
-  // A page the book ended has no cursor; a page with more live rows than it lists has one.
+  // A page the book ended has no cursor; a page with more live rows than it lists has one; and so does a page the
+  // bound ended, since its scan returned rows, the last of them the cursor.
   if (endedBy === 'book' && next !== null) throw new Shape(`${where}.next: present where the book ended`);
   if (endedBy === null && next === null) throw new Shape(`${where}.next: absent where the page did not end the side`);
+  if (endedBy === 'bound' && next === null) throw new Shape(`${where}.next: absent where the bound ended the side`);
   return {
     side,
     quotes,
@@ -217,5 +219,12 @@ export function readMarketPage(value: unknown, asked: { gameId: bigint; scorer: 
     if (accounts.has(account)) throw new Shape('book.accounts: one account twice');
     accounts.set(account, { balance: dec(ao, 'balance', w), allowance: dec(ao, 'allowance', w), registered: bool(ao, 'registered', w) });
   }
-  return { gameId, market: { scorer, lineTicks, marketKey }, block: block(need(o, 'block', where), 'book.block'), final: block(need(o, 'final', where), 'book.final'), sides, accounts, bound: int(o, 'bound', where, 0) };
+  const bound = int(o, 'bound', where, 0);
+  // A scan that reached the bound did not reach the book's end: the courier says the bound ended such a side, or
+  // that the page did, and never the book.
+  for (const side of wanted) {
+    const p = sides[side] as SidePage;
+    if (p.endedBy === 'book' && p.scanned >= bound) throw new Shape(`book.sides.${side}.endedBy: the book, where ${p.scanned} rows were scanned of a bound of ${bound}`);
+  }
+  return { gameId, market: { scorer, lineTicks, marketKey }, block: block(need(o, 'block', where), 'book.block'), final: block(need(o, 'final', where), 'book.final'), sides, accounts, bound };
 }

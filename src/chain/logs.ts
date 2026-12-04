@@ -6,11 +6,27 @@
  * Every log is held to its emitter, the set's matching contract: a log of the
  * same shape from any other address is not evidence. One failed range makes the
  * whole answer incomplete, and the cursor does not move.
+ *
+ * The ranges are asked by number, so the answer is tied to H after the whole
+ * scan: one more batch reads the header at H's number, which must still be H,
+ * and the header at each other number a log came from, which must be that log's
+ * block. Otherwise the answer is incomplete, and the cursor does not move. That
+ * proves each log is on the node's chain when the check is made, and that the
+ * chain holds H then. It does not prove what a range left out: a range answered
+ * by a node behind H, or on a branch that is gone again by the time of the
+ * check, can lack a log and show nothing of it, an empty range above all. The
+ * adapter trusts the node to answer each numbered range from a chain that holds
+ * H. One more read in the same batch as the ranges would not close either case:
+ * a server may answer a batch's requests in any order, and nothing makes them
+ * one view of the chain.
+ *
+ * The hand step holds each log of the receipt to the receipt: its transaction,
+ * its block by hash and by number, and its place, rising through the receipt.
  */
 
 import { decodeEventLog, encodeEventTopics, getAddress, pad, type Address, type Hex } from 'viem';
 import { MATCHING_ABI } from './abi.js';
-import { hash32, headerByHash, hexData, quantity, run, type BlockRef } from './calls.js';
+import { hash32, headerByHash, headerByNumber, hexData, quantity, run, type BlockRef } from './calls.js';
 import type { ChainNode, RpcAnswer } from './node.js';
 import type { BettingSet } from './set.js';
 
@@ -162,6 +178,24 @@ export async function readFills(node: ChainNode, set: BettingSet, account: Addre
       }
     }
   }
+
+  // The scan, tied to H: the header at H's number, then the header at each other number a log came from.
+  const logs: LogPlace[] = [...matched, ...skipped];
+  const numbers = [...new Set(logs.map((l) => l.blockNumber))].filter((n) => n !== to.number);
+  const checked = await run(node, [headerByNumber(to.number), ...numbers.map((n) => headerByNumber(n))]);
+  if (checked.kind === 'failed') return { kind: 'incomplete', detail: checked.detail };
+  const onChain = new Map<bigint, Hex>();
+  for (const [i, d] of checked.value.entries()) {
+    const n = i === 0 ? to.number : (numbers[i - 1] as bigint);
+    if (d.kind === 'failed') return { kind: 'incomplete', detail: d.detail };
+    if (d.kind !== 'value' || d.value === null) return { kind: 'incomplete', detail: `the node has no block ${n}` };
+    onChain.set(n, (d.value as BlockRef).hash);
+  }
+  if (onChain.get(to.number) !== to.hash) return { kind: 'incomplete', detail: `the node's block ${to.number} is ${String(onChain.get(to.number))}, not H` };
+  for (const l of logs) {
+    if (l.blockHash !== onChain.get(l.blockNumber)) return { kind: 'incomplete', detail: `a log of block ${l.blockNumber} is on ${l.blockHash}, and the node's block ${l.blockNumber} is ${String(onChain.get(l.blockNumber))}` };
+  }
+
   const order = (p: LogPlace, q: LogPlace) => (p.blockNumber === q.blockNumber ? p.logIndex - q.logIndex : p.blockNumber < q.blockNumber ? -1 : 1);
   matched.sort(order);
   skipped.sort(order);
@@ -256,9 +290,17 @@ export async function readHandStep(node: ChainNode, set: BettingSet, account: Ad
   if (receipt.status === 0) return { kind: 'failed', tx, receipt, block };
   const accountTopic = pad(getAddress(account).toLowerCase() as Hex, { size: 32 });
   let versionSet: bigint | null = null;
+  let lastIndex = -1;
   for (const item of logs) {
     const log = parseLog(item);
     if (log === null) return { kind: 'incomplete', detail: 'the receipt holds a malformed log' };
+    // Each log is the receipt's own: its transaction, its block by hash and by number; and the logs rise by place, so
+    // the last version log is the last by its place in the block.
+    if (log.transactionHash !== receipt.transactionHash) return { kind: 'incomplete', detail: `the receipt's log ${log.logIndex} is of transaction ${log.transactionHash}` };
+    if (log.blockHash !== receipt.blockHash) return { kind: 'incomplete', detail: `the receipt's log ${log.logIndex} is in block ${log.blockHash}` };
+    if (log.blockNumber !== receipt.blockNumber) return { kind: 'incomplete', detail: `the receipt's log ${log.logIndex} is of block ${log.blockNumber}, and the receipt says ${receipt.blockNumber}` };
+    if (log.logIndex <= lastIndex) return { kind: 'incomplete', detail: `the receipt's log ${log.logIndex} comes after its log ${lastIndex}` };
+    lastIndex = log.logIndex;
     if (log.address !== getAddress(set.matching) || log.topics[0] !== VERSION_TOPIC || log.topics[1] !== accountTopic) continue;
     try {
       const decoded = decodeEventLog({ abi: MATCHING_ABI, eventName: 'VersionChanged', topics: log.topics as [Hex, ...Hex[]], data: log.data, strict: true }) as { args: { next: bigint } };

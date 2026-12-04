@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { readCut, walk, type BettingSet, type BlockRef, type CutScope, type LineKey } from '../../src/chain/index.js';
 import { cross, nodeFor, orders, quoteAndBet, rawCall, rawHeader, setOf, type Orders } from './chain.js';
-import { startRig, type Rig } from './courier.js';
+import { startRig, type Rig, type RigOrder } from './courier.js';
 import { callData, startProxy, type Proxy } from './proxy.js';
 
 const PURSE = 1_000_000_000_000n;
@@ -151,6 +151,25 @@ describe('the cut: 71 open games in pages of 70, a fill, a floor and coin', () =
     }
   });
 
+  it("a game released after H and a block mined before the cut's first read: the cut is H's 71, the first page among them", async () => {
+    const snap = (await rig.rpc('evm_snapshot', [])) as string;
+    try {
+      await rig.write(rig.accounts.stranger, rig.addresses.games, rig.abis.OspexGames as Abi, 'release', [5n]);
+      await rig.mine(1);
+      // The control: before the cut reads anything, the list at the new head is 70, game 71 in game 5's place.
+      const after = await rawOpenGames(rig, (await rawHeader(rig, 'latest')).number);
+      expect(after.total).toBe(70n);
+      expect(after.rows[4]?.gameId).toBe(71n);
+      const a = await readCut(nodeFor(rig.url), set, { H, finalTip: H }, scope);
+      expect(a.kind).toBe('cut');
+      if (a.kind !== 'cut') return;
+      expect(a.cut.openTotal).toBe(71n);
+      expect(a.cut.openGames.map((g) => g.gameId)).toEqual(Array.from({ length: 71 }, (_, i) => BigInt(i + 1)));
+    } finally {
+      await rig.rpc('evm_revert', [snap]);
+    }
+  });
+
   it('page 2 refused by the node: incomplete, the page named; never a shorter list', async () => {
     proxy.rules = { intercept: (c) => (callData(c) === pageData(rig, 70n, 70n) ? { error: { code: -32000, message: 'made-up refusal' } } : undefined) };
     const a = await readCut(viaProxy(), set, { H, finalTip: H }, scope);
@@ -173,6 +192,39 @@ describe('the cut: 71 open games in pages of 70, a fill, a floor and coin', () =
     ).toEqual({ kind: 'incomplete', detail: 'the open list read 71 rows, 70 distinct, of a total of 71' });
     // The control: the same rewrite, changing nothing, gives the cut.
     expect((await serve((rows, total) => [rows, total])).kind).toBe('cut');
+  });
+
+  it("pages whose rows add up to their total, distinct, that the games contract's clip never returns: 80 and 0 of 80, and 50 and 90 of 140: incomplete each time; 70 and 1 of 71, the cut", async () => {
+    const page1 = pageData(rig, 0n, 70n);
+    const page2 = pageData(rig, 70n, 70n);
+    // Rows the test plants: a real row under an id no game has.
+    const planted = (from: RawOpenGame, ids: bigint[]) => ids.map((gameId) => ({ ...from, gameId }));
+    const ids = (from: bigint, n: number) => Array.from({ length: n }, (_, i) => from + BigInt(i));
+    const serve = async (first: (rows: RawOpenGame[]) => [RawOpenGame[], bigint], second: (rows: RawOpenGame[]) => [RawOpenGame[], bigint]) => {
+      proxy.rules = {
+        rewrite: (c, ans) =>
+          callData(c) === page1 ? { ...ans, result: rewritePage(rig, ans.result as Hex, first) } : callData(c) === page2 ? { ...ans, result: rewritePage(rig, ans.result as Hex, second) } : ans,
+      };
+      const a = await readCut(viaProxy(), set, { H, finalTip: H }, scope);
+      proxy.rules = {};
+      return a;
+    };
+    // 80 and 0: the first page holds its 70, and 10 more; the second holds none.
+    const eighty = await serve((rows) => [[...rows, ...planted(rows[0] as RawOpenGame, ids(1_001n, 10))], 80n], () => [[], 80n]);
+    // 50 and 90: the first page holds 50 of its 70; the second its own 1, the first page's other 20, and 69 more.
+    let held: RawOpenGame[] = [];
+    const fifty = await serve(
+      (rows) => {
+        held = rows.slice(50);
+        return [rows.slice(0, 50), 140n];
+      },
+      (rows) => [[...rows, ...held, ...planted(rows[0] as RawOpenGame, ids(2_001n, 69))], 140n],
+    );
+    const same = await serve((rows) => [rows, 71n], (rows) => [rows, 71n]);
+    expect(eighty).toEqual({ kind: 'incomplete', detail: 'getOpenGames(0, 70) gave 80 rows, and a total of 80 leaves 70 from that offset' });
+    expect(fifty).toEqual({ kind: 'incomplete', detail: 'getOpenGames(0, 70) gave 50 rows, and a total of 140 leaves 70 from that offset' });
+    expect(same.kind).toBe('cut');
+    if (same.kind === 'cut') expect(same.cut.openGames.map((g) => g.gameId)).toEqual(Array.from({ length: 71 }, (_, i) => BigInt(i + 1)));
   });
 
   it('H reorganised away between two reads: incomplete', async () => {
@@ -283,6 +335,104 @@ describe('the cut: 7 open games in pages of 3, and a tracked game off the list',
     expect(a.cut.openGames).toEqual(raw.rows);
     // Released is status 6.
     expect(a.cut.offList).toEqual([{ gameId: 2n, status: 6 }]);
+  });
+
+  it("pages of 3, 2 and 2 of 7, distinct: the second page short of what the games contract's clip gives from its offset, incomplete; 3, 3 and 1, the cut", async () => {
+    const H = await rawHeader(rig, 'latest');
+    const read = () => readCut(nodeFor(proxy.url), set, { H, finalTip: H }, { account: rig.accounts.maker.address, trackedGames: [], lines: [], signLines: [], pageSize: 3n });
+    const plain = await read();
+    expect(plain.kind).toBe('cut');
+    // The list's order is the contract's: game 2's release moved the last game into its place.
+    if (plain.kind === 'cut') expect(plain.cut.openGames).toEqual((await rawOpenGames(rig, H.number)).rows);
+    // The second page gives up its last row; the third gains a row the test plants, under an id no game has.
+    proxy.rules = {
+      rewrite: (c, ans) =>
+        callData(c) === pageData(rig, 3n, 3n)
+          ? { ...ans, result: rewritePage(rig, ans.result as Hex, (rows, total) => [rows.slice(0, 2), total]) }
+          : callData(c) === pageData(rig, 6n, 3n)
+            ? { ...ans, result: rewritePage(rig, ans.result as Hex, (rows, total) => [[...rows, { ...(rows[0] as RawOpenGame), gameId: 99n }], total]) }
+            : ans,
+    };
+    const shifted = await read();
+    proxy.rules = {};
+    expect(shifted).toEqual({ kind: 'incomplete', detail: 'getOpenGames(3, 3) gave 2 rows, and a total of 7 leaves 3 from that offset' });
+  });
+
+  it('a page size of 0: incomplete, with no page read; a page size of 1: the cut, all 7 in seven pages', async () => {
+    const H = await rawHeader(rig, 'latest');
+    const read = (pageSize: bigint) => readCut(nodeFor(proxy.url), set, { H, finalTip: H }, { account: rig.accounts.maker.address, trackedGames: [], lines: [], signLines: [], pageSize });
+    proxy.forwarded = [];
+    expect(await read(0n)).toEqual({ kind: 'incomplete', detail: 'the page size must be above zero' });
+    expect(proxy.forwarded).toEqual([]);
+    const one = await read(1n);
+    expect(one.kind === 'cut' ? one.cut.openGames : one).toEqual((await rawOpenGames(rig, H.number)).rows);
+  });
+});
+
+describe('the cut: a partial fill at +150, not even money', () => {
+  let rig: Rig;
+  let o: Orders;
+  let set: BettingSet;
+
+  beforeAll(async () => {
+    rig = await startRig();
+    o = await orders();
+    set = await setOf(rig);
+  });
+  afterAll(async () => {
+    await rig?.close();
+  });
+
+  it("each account's held amount and both its positions, worked from the contract's rule; each a raw read too", async () => {
+    const { maker, taker } = rig.accounts;
+    const line: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.moneyline), lineTicks: 0 };
+    const T = await rig.time();
+    // The quote: 20,000 units on side 0 at tick 250 (+150). The bet: 10,000 units, the contract's cap on a taking
+    // stake, on side 1 at tick 166, the highest that meets 250. The leg takes k = min(20,000 / 100, floor(10,000 /
+    // 150)) = 66 lots: the maker stakes 66 x 100 = 6,600 and the taker 66 x 150 = 9,900. Each account's position
+    // risks its own stake for a profit of the other's; and with nothing on its other side, what is held for it is its
+    // worst loss, its own stake.
+    const q = o.orderOn(rig, maker, { expiry: T + 600n, oddsTick: 250, riskAmount: 20_000n });
+    const b: RigOrder = { ...o.orderOn(rig, taker, { expiry: T + 20n, oddsTick: 166, riskAmount: 10_000n }), positionType: 1 };
+    await cross(rig, { order: b, signature: await o.sign(taker, b, 31337, rig.addresses.matching) }, [{ order: q, signature: await o.sign(maker, q, 31337, rig.addresses.matching) }]);
+    const H = await rawHeader(rig, 'latest');
+    const raw = async (account: Address) => ({
+      held: await rawCall<bigint>(rig, rig.addresses.positions, 'OspexPositions', 's_held', [1n, account], H.number),
+      side0: await rawCall<{ risk: bigint; profit: bigint; side: number }>(rig, rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, account, 0], H.number),
+      side1: await rawCall<{ risk: bigint; profit: bigint; side: number }>(rig, rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, account, 1], H.number),
+    });
+    const cutOf = async (account: Address) => {
+      const a = await readCut(nodeFor(rig.url), set, { H, finalTip: H }, { account, trackedGames: [], lines: [line], signLines: [] });
+      return a.kind === 'cut' ? a.cut.lines : a;
+    };
+
+    const m = await raw(maker.address);
+    expect([m.held, m.side0.risk, m.side0.profit, m.side1.risk, m.side1.profit]).toEqual([6_600n, 6_600n, 9_900n, 0n, 0n]);
+    expect(await cutOf(maker.address)).toEqual([
+      {
+        line,
+        marketId: 1n,
+        held: 6_600n,
+        positions: [
+          { risk: 6_600n, profit: 9_900n, side: 0, claimed: false },
+          { risk: 0n, profit: 0n, side: Number(m.side1.side), claimed: false },
+        ],
+      },
+    ]);
+
+    const t = await raw(taker.address);
+    expect([t.held, t.side0.risk, t.side0.profit, t.side1.risk, t.side1.profit]).toEqual([9_900n, 0n, 0n, 9_900n, 6_600n]);
+    expect(await cutOf(taker.address)).toEqual([
+      {
+        line,
+        marketId: 1n,
+        held: 9_900n,
+        positions: [
+          { risk: 0n, profit: 0n, side: Number(t.side0.side), claimed: false },
+          { risk: 9_900n, profit: 6_600n, side: 1, claimed: false },
+        ],
+      },
+    ]);
   });
 });
 

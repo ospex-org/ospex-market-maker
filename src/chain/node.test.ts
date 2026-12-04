@@ -68,12 +68,49 @@ describe('ChainNode', () => {
     expect(() => new ChainNode({ url: new Url(base), timeoutMs: 1_000, batchSize: 10 })).not.toThrow();
   });
 
-  it('one request: its result, matched by id; an error with its code, data and a bounded message', async () => {
+  it('one request: its result, matched by id; an error with its code, its data and whether it is a revert, and never its message', async () => {
     served((b, _q, res) => json(res, echo(b as Req)));
     expect(await node().one({ method: 'eth_chainId', params: [] })).toEqual({ kind: 'answered', value: { kind: 'result', result: 'answer to eth_chainId' } });
     served((b, _q, res) => json(res, { jsonrpc: '2.0', id: (b as Req).id, error: { code: 3, message: `execution reverted${'x'.repeat(300)}`, data: '0xABCD' } }));
     const a = await node().one({ method: 'eth_call', params: [] });
-    expect(a).toEqual({ kind: 'answered', value: { kind: 'error', error: { code: 3, message: `execution reverted${'x'.repeat(182)}`, data: '0xabcd' } } });
+    expect(a).toEqual({ kind: 'answered', value: { kind: 'error', error: { code: 3, reverted: true, data: '0xabcd' } } });
+  });
+
+  it("errors whose messages hold the node's own URL with its made-up key: neither reaches the answer, alone or in a batch; a revert is told by its code alone, or by its message alone, from an ordinary error", async () => {
+    const echoed = `${base}${SECRET_PATH}`;
+    // Each error makes one point: code 3 with a message that is not a revert's; another code with a revert's message;
+    // another code with an ordinary message. Each message holds the URL the node was reached at.
+    const errors: Record<string, { code: number; message: string; data?: string }> = {
+      eth_call: { code: 3, message: `made-up refusal from ${echoed}`, data: '0x08C379A0' },
+      eth_estimateGas: { code: -32000, message: `execution reverted: made-up reason, ${echoed}` },
+      eth_getBalance: { code: -32000, message: `header not found at ${echoed}` },
+    };
+    served((b, _q, res) => {
+      const asked = Array.isArray(b) ? (b as Req[]) : [b as Req];
+      const out = asked.map((r) => ({ jsonrpc: '2.0', id: r.id, error: errors[r.method] }));
+      json(res, Array.isArray(b) ? out : out[0]);
+    });
+    const one = await node().one({ method: 'eth_getBalance', params: [] });
+    const batch = await node().batch(Object.keys(errors).map((method) => ({ method, params: [] })));
+    // The control: the server was reached, and its messages did hold the URL.
+    expect(posts).toHaveLength(2);
+    expect(Object.values(errors).every((e) => e.message.includes('made-up-key') && e.message.includes('127.0.0.1'))).toBe(true);
+    for (const a of [one, batch]) {
+      const text = JSON.stringify(a);
+      expect(text).not.toContain('made-up-key');
+      expect(text).not.toContain('127.0.0.1');
+      expect(text).not.toContain('made-up re');
+      expect(text).not.toContain('header not found');
+    }
+    expect(one).toEqual({ kind: 'answered', value: { kind: 'error', error: { code: -32000, reverted: false, data: null } } });
+    expect(batch).toEqual({
+      kind: 'answered',
+      value: [
+        { kind: 'error', error: { code: 3, reverted: true, data: '0x08c379a0' } },
+        { kind: 'error', error: { code: -32000, reverted: true, data: null } },
+        { kind: 'error', error: { code: -32000, reverted: false, data: null } },
+      ],
+    });
   });
 
   it('one request answered for another id, or not as JSON-RPC: failed', async () => {

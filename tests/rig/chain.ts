@@ -107,7 +107,7 @@ export interface RawReceipt {
   blockHash: Hex;
   blockNumber: string;
   status: string;
-  logs: Array<{ address: string; topics: string[] }>;
+  logs: Array<{ address: string; topics: string[]; logIndex: string }>;
 }
 
 export async function rawReceipt(rig: Rig, hash: Hex): Promise<RawReceipt> {

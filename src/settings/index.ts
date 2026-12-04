@@ -21,12 +21,69 @@ type EnvLike = Record<string, string | undefined>;
 
 const HIDDEN = '[url hidden]';
 
+/** The mark a detail puts where it cut a remote value short. */
+const CUT = '…';
+
+const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function decoded(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** A value as a detail shows it: every character but letters, digits, space, `_`, `.`, `:` and `-` as `?`. */
+const cleaned = (s: string): string => s.replace(/[^A-Za-z0-9 _.:-]/g, '?');
+
 /** A URL that never prints itself. `reveal()` is the one way to its text. */
 export class Url {
   readonly #text: string;
   constructor(text: string) {
     this.#text = text;
   }
+
+  /**
+   * `text` with each part of this URL taken out: the whole, its host (with its port, if any) and its hostname, its user
+   * and password, each segment of its path, and each name and value of its query and its fragment; each as written
+   * and decoded, in any case, and each as a detail shows a value. A detail cuts a long value short and marks the cut
+   * with "…": any start of a part just before that mark is taken out too, so a part cut in two shows neither half.
+   * The port alone is a number, not a secret, and is taken out only with its host.
+   */
+  hide(text: string): string {
+    const forms = this.#forms();
+    if (forms.length === 0) return text;
+    // One pass, leftmost first: a start of a part just before the cut's mark, else a whole part, longest first.
+    const starts = [...new Set(forms.flatMap((f) => Array.from({ length: f.length - 1 }, (_, i) => f.slice(0, f.length - 1 - i))))].sort((a, b) => b.length - a.length);
+    const cut = starts.length === 0 ? [] : [`(?:${starts.map(escaped).join('|')})(?=${CUT})`];
+    return text.replace(new RegExp([...cut, ...forms.map(escaped)].join('|'), 'gi'), HIDDEN);
+  }
+
+  /** The URL's parts, as written, decoded and as a detail shows them, longest first. */
+  #forms(): string[] {
+    let u: URL;
+    try {
+      u = new URL(this.#text);
+    } catch {
+      return this.#text === '' ? [] : [this.#text, cleaned(this.#text)];
+    }
+    const parts = [
+      this.#text,
+      u.host,
+      u.hostname,
+      u.username,
+      u.password,
+      ...u.pathname.split('/'),
+      ...u.search.replace(/^\?/, '').split(/[&=]/),
+      ...[...u.searchParams].flat(),
+      u.hash.replace(/^#/, ''),
+    ];
+    const forms = new Set<string>();
+    for (const p of parts) for (const v of [p, decoded(p)]) for (const f of [v, cleaned(v)]) if (f !== '') forms.add(f);
+    return [...forms].sort((a, b) => b.length - a.length);
+  }
+
   reveal(): string {
     return this.#text;
   }

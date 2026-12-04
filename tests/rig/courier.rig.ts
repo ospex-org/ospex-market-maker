@@ -12,6 +12,7 @@ import { CourierClient, marketKeyOf, setDifferences } from '../../src/courier/in
 import { orderToWire } from '../../src/courier/record.js';
 import { Url } from '../../src/settings/index.js';
 import { rigSigner, startStack, type RigAccount, type Stack } from './courier.js';
+import { rawCall } from './chain.js';
 import { startHttpProxy, type HttpProxy } from './httpproxy.js';
 
 const CHAIN = 31337;
@@ -271,16 +272,28 @@ describe('the book', () => {
       expect((await client.post('rest', q.order, q.signature)).kind).toBe('admitted');
       posted[side === 0 ? 'A' : 'B'].push(q.hash);
     }
-    const both = await client.bookMarket(stack.rig.gameId, market.scorer, market.lineTicks, null);
+    // The courier's node serves its final block two below its latest, as a chain whose final block lags its head.
+    stack.proxy.finalFollows(2n);
+    const both = await client.bookMarket(stack.rig.gameId, market.scorer, market.lineTicks, null).finally(() => stack.proxy.finalFollows(null));
     expect(both.kind).toBe('page');
     if (both.kind !== 'page') return;
+    expect(both.final.number).toBe(both.block.number - 2n);
     expect(both.page).toBeNull();
     expect(both.market).toEqual({ ...market, scorer: getAddress(market.scorer), marketKey: marketKeyOf(stack.rig.gameId, market.scorer, market.lineTicks).toLowerCase() });
     expect(new Set(both.sides.A?.quotes.map((q) => q.orderHash))).toEqual(new Set(posted.A));
     expect(both.sides.A).toMatchObject({ endedBy: 'book', next: null, live: 3 });
     expect(both.sides.B?.quotes).toEqual([expect.objectContaining({ orderHash: posted.B[0], account: getAddress(maker.address), positionType: 1, oddsTick: 205, remaining: 10_000n })]);
-    expect(both.accounts.get(getAddress(maker.address))).toMatchObject({ registered: true });
-    expect(both.accounts.get(getAddress(taker.address))).toMatchObject({ registered: true });
+    // Each account's coin at the book's block, read raw: its balance, and its allowance to the positions contract.
+    const coinAt = async (who: RigAccount) => ({
+      balance: await rawCall<bigint>(stack.rig, stack.rig.addresses.coin, 'TestCoin', 'balanceOf', [who.address], both.block.number),
+      allowance: await rawCall<bigint>(stack.rig, stack.rig.addresses.coin, 'TestCoin', 'allowance', [who.address, stack.rig.addresses.positions], both.block.number),
+    });
+    const makerCoin = await coinAt(maker);
+    const takerCoin = await coinAt(taker);
+    // The control: balance and allowance differ for each, so neither stands in for the other.
+    expect([makerCoin.balance === makerCoin.allowance, takerCoin.balance === takerCoin.allowance]).toEqual([false, false]);
+    expect(both.accounts.get(getAddress(maker.address))).toEqual({ registered: true, ...makerCoin });
+    expect(both.accounts.get(getAddress(taker.address))).toEqual({ registered: true, ...takerCoin });
     for (const b of [both.block, both.final]) {
       const onChain = (await stack.rig.rpc('eth_getBlockByNumber', [`0x${b.number.toString(16)}`, false])) as { hash: Hex; timestamp: Hex };
       expect([b.hash, b.time]).toEqual([onChain.hash.toLowerCase(), BigInt(onChain.timestamp)]);

@@ -125,14 +125,24 @@ export async function readCut(node: ChainNode, set: BettingSet, at: { H: BlockRe
 
   // The list is whole when every page gave the same total, and the rows read are that many, each id once.
   const rows: OpenGame[] = [...firstRows];
+  const sizes: number[] = [firstRows.length];
   for (const [p, value] of r2.value.slice(0, pages.length).entries()) {
     const [pageRows, pageTotal] = value as Page;
     if (pageTotal !== total) return { kind: 'incomplete', detail: `getOpenGames(${pageSize * BigInt(p + 1)}, ${pageSize}) gave a total of ${pageTotal}, and the first page ${total}` };
     rows.push(...pageRows);
+    sizes.push(pageRows.length);
   }
   const ids = new Set(rows.map((g) => g.gameId));
   if (BigInt(rows.length) !== total || ids.size !== rows.length) {
     return { kind: 'incomplete', detail: `the open list read ${rows.length} rows, ${ids.size} distinct, of a total of ${total}` };
+  }
+  // And each page, the first among them, holds what the games contract's clip gives from its offset: the page size,
+  // or what is left of the total. Rows that only add up to the total can still be pages the contract never returns.
+  for (const [p, size] of sizes.entries()) {
+    const offset = pageSize * BigInt(p);
+    const left = total - offset;
+    const expected = left < pageSize ? left : pageSize;
+    if (BigInt(size) !== expected) return { kind: 'incomplete', detail: `getOpenGames(${offset}, ${pageSize}) gave ${size} rows, and a total of ${total} leaves ${expected} from that offset` };
   }
 
   const heldValues = r2.value.slice(pages.length);

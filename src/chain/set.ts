@@ -116,7 +116,7 @@ async function readB(node: ChainNode, cfg: SetSettings): Promise<BlockRef> {
   const chainId = quantity(chainAnswer.result);
   if (chainId === null) incomplete('eth_chainId: the answer is not a number');
   if (chainId !== BigInt(cfg.chainId)) refuse('CHAIN_ID_DIFFERS', `the node is on chain ${chainId}, and the settings name chain ${cfg.chainId}`);
-  const latest = headerByNumber('latest').decode(latestAnswer ?? { kind: 'error', error: { code: null, message: '', data: null } });
+  const latest = headerByNumber('latest').decode(latestAnswer ?? { kind: 'error', error: { code: null, reverted: false, data: null } });
   if (latest.kind !== 'value' || latest.value === null) incomplete('eth_getBlockByNumber(latest): no header');
   return latest.value;
 }

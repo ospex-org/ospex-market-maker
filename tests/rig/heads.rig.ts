@@ -34,6 +34,18 @@ describe('readHeads', () => {
     expect(a).toEqual({ kind: 'heads', H: latest, F: finalized });
   });
 
+  it('finalized three blocks behind the latest, as a chain whose final block lags its head: H the latest header and F the earlier one, each its own', async () => {
+    const latest = await rawHeader(rig, 'latest');
+    const earlier = (await rig.rpc('eth_getBlockByNumber', [`0x${(latest.number - 3n).toString(16)}`, false])) as Record<string, unknown>;
+    proxy.rules = { intercept: (c) => (isFinalized(c) ? { result: earlier } : undefined) };
+    const a = await readHeads(viaProxy());
+    proxy.rules = {};
+    // The control: the two are apart, by number and by hash.
+    const F = await rawHeader(rig, latest.number - 3n);
+    expect(F.hash).not.toBe(latest.hash);
+    expect(a).toEqual({ kind: 'heads', H: latest, F });
+  });
+
   it('finalized refused by the node: F is null, never the latest block; H as the node gives it', async () => {
     proxy.rules = { intercept: (c) => (isFinalized(c) ? { error: { code: -32000, message: 'made-up refusal' } } : undefined) };
     const a = await readHeads(viaProxy());

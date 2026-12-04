@@ -435,7 +435,7 @@ describe('the book', () => {
     });
   });
 
-  it("the probe pair for a game's page: its keys in another order are read the same; one renamed is unexpected; then each fault of identity or of its cursor", async () => {
+  it("the probe pair for a game's page: its keys in another order are read the same; one renamed is unexpected; then each fault of identity, of its size or of its cursor", async () => {
     serve({ status: 200, body: Object.fromEntries(Object.entries(gameWire()).reverse()) });
     expect((await client().bookGame(GAME, null, 2)).kind).toBe('page');
     const { markets, ...rest } = gameWire();
@@ -448,6 +448,7 @@ describe('the book', () => {
       [{ next: null }, 'book.next: absent with more true'],
       [{ markets: [{ scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(GAME, SCORER, 1), live: { A: count(1), B: count(0) } }] }, 'book.markets[0].marketKey: not the key of its game, scorer and line'],
       [{ final: { number: '98', hash: h('block 98') } }, 'book.final: no time'],
+      [{ markets: [...gameWire().markets, { scorer: SCORER, lineTicks: 35, marketKey: marketKeyOf(GAME, SCORER, 35), live: { A: count(0), B: count(0) } }] }, 'book.markets: 3 markets on a page of 2'],
     ];
     for (const [over, detail] of faults) {
       serve({ status: 200, body: gameWire(over) });
@@ -517,9 +518,12 @@ describe('the book', () => {
     expect(await client().bookMarket(GAME, SCORER, 0, null, { oddsTick: 190, recordNumber: 0 })).toEqual({ kind: 'notSent', detail: 'a cursor goes with one side' });
   });
 
-  it("the probe pair for a market's page, then each fault: a side not asked or missing, a quote on the wrong side, an end unknown, a cursor where the book ended or none where it did not, a field missing, another market", async () => {
+  it("the probe pair for a market's page, then each fault: a side not asked or missing, a quote on the wrong side, an end unknown, a cursor where the book ended or none where it did not, a field missing, another market, another game, a market key not its own, a side named under another, a limit not the one asked, one account twice, and more quotes than the limit", async () => {
     serve({ status: 200, body: Object.fromEntries(Object.entries(marketWire({ A: Object.fromEntries(Object.entries(sideWire('A')).reverse()) })).reverse()) });
     expect((await client().bookMarket(GAME, SCORER, 0, 'A')).kind).toBe('page');
+    // One account under two spellings of its address: the same account twice.
+    const TWICE = getAddress(`0x${'ab'.repeat(20)}`);
+    const seen = { balance: '50000', allowance: '1000000', registered: true };
     const faults: Array<[unknown, 'A' | 'B' | null, string]> = [
       [marketWire({ A: sideWire('A') }), null, 'book.sides.B: absent, asked'],
       [marketWire({ A: sideWire('A'), B: sideWire('B') }), 'A', 'book.sides.B: present, not asked'],
@@ -529,11 +533,19 @@ describe('the book', () => {
       [marketWire({ A: sideWire('A', { endedBy: null }) }), 'A', 'book.sides.A.next: absent where the page did not end the side'],
       [marketWire({ A: sideWire('A', { quotes: [{ ...quoteWire('A', 1), payable: undefined }] }) }), 'A', 'book.sides.A.quotes[0]: no payable'],
       [marketWire({ A: sideWire('A') }, { market: { scorer: SCORER, lineTicks: 5, marketKey: marketKeyOf(GAME, SCORER, 5) } }), 'A', 'book.market: the page is for another market'],
+      [marketWire({ A: sideWire('A') }, { gameId: '8' }), 'A', 'book.gameId: the page is for game 8, not 7'],
+      [marketWire({ A: sideWire('A') }, { market: { scorer: SCORER, lineTicks: 0, marketKey: marketKeyOf(GAME, SCORER, 1) } }), 'A', 'book.market.marketKey: not the key of its game, scorer and line'],
+      [marketWire({ A: sideWire('A', { side: 'B' }) }), 'A', 'book.sides.A.side: B under A'],
+      [marketWire({ A: sideWire('A', { limit: 2 }) }), 'A', 'book.sides.A.limit: 2, not the 50 asked'],
+      [marketWire({ A: sideWire('A') }, { accounts: { [TWICE.toLowerCase()]: seen, [TWICE]: seen } }), 'A', 'book.accounts: one account twice'],
     ];
     for (const [body, side, detail] of faults) {
       serve({ status: 200, body });
       expect(await client().bookMarket(GAME, SCORER, 0, side)).toEqual({ kind: 'unexpected', status: 200, detail });
     }
+    // A side's page holding more quotes than the limit asked.
+    serve({ status: 200, body: marketWire({ A: sideWire('A', { limit: 1 }) }) });
+    expect(await client().bookMarket(GAME, SCORER, 0, 'A', null, 1)).toEqual({ kind: 'unexpected', status: 200, detail: 'book.sides.A.quotes: 2 quotes on a page of 1' });
     serve(refusal(503, 'CHAIN_UNREACHABLE'));
     expect(await client().bookMarket(GAME, SCORER, 0, 'A')).toMatchObject({ kind: 'unresolved', status: 503, code: 'CHAIN_UNREACHABLE' });
   });

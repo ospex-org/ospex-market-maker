@@ -286,4 +286,92 @@ describe('the cut: 7 open games in pages of 3, and a tracked game off the list',
   });
 });
 
+describe('the cut: every field of the account read at H, each moved after H by a transaction of its own', () => {
+  let rig: Rig;
+  let o: Orders;
+  let set: BettingSet;
+
+  beforeAll(async () => {
+    rig = await startRig();
+    o = await orders();
+    set = await setOf(rig);
+  });
+  afterAll(async () => {
+    await rig?.close();
+  });
+
+  it("the version, the registration, a floor, a line's market, its held amount and both its positions: H's literals; the new head shows each moved", async () => {
+    const { maker, taker } = rig.accounts;
+    const filled: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.moneyline), lineTicks: 0 };
+    const empty: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.spread), lineTicks: -35 };
+    const floorAt: LineKey = { gameId: rig.gameId, scorer: getAddress(rig.addresses.total), lineTicks: 4450 };
+    const scope: CutScope = { account: maker.address, trackedGames: [], lines: [filled, empty], signLines: [floorAt] };
+    const matching = rig.abis.OspexMatching as Abi;
+    // Before H: one fill on the moneyline, the maker on side 0, and a floor of 5.
+    const first = await quoteAndBet(rig, o, maker, taker);
+    await cross(rig, first.bet, [first.quote]);
+    await rig.write(maker, rig.addresses.matching, matching, 'raiseFloor', [maker.address, floorAt.gameId, floorAt.scorer, floorAt.lineTicks, 5n]);
+    const H = await rawHeader(rig, 'latest');
+
+    // After H: the maker on side 0 again and then on side 1, on the moneyline, the side-1 fill half the size, so that
+    // the held amount moves too (equal fills on both sides would leave it where it was); a fill on the spread line,
+    // which makes its market; the floor raised; the relay dropped; and every order cancelled, last, since it moves
+    // the version.
+    const again = await quoteAndBet(rig, o, maker, taker);
+    await cross(rig, again.bet, [again.quote]);
+    const T = await rig.time();
+    const q = o.orderOn(rig, maker, { expiry: T + 600n, oddsTick: 200, riskAmount: 5_000n, positionType: 1 });
+    const b = o.orderOn(rig, taker, { expiry: T + 20n, oddsTick: 200, riskAmount: 5_000n, positionType: 0 });
+    await cross(rig, { order: b, signature: await o.sign(taker, b, 31337, rig.addresses.matching) }, [{ order: q, signature: await o.sign(maker, q, 31337, rig.addresses.matching) }]);
+    const onEmpty = await quoteAndBet(rig, o, maker, taker, { scorer: empty.scorer, lineTicks: empty.lineTicks });
+    await cross(rig, onEmpty.bet, [onEmpty.quote]);
+    await rig.write(maker, rig.addresses.matching, matching, 'raiseFloor', [maker.address, floorAt.gameId, floorAt.scorer, floorAt.lineTicks, 9n]);
+    await rig.write(maker, rig.addresses.matching, matching, 'unregisterCourier', [rig.addresses.relay]);
+    await rig.write(maker, rig.addresses.matching, matching, 'cancelAll', [maker.address]);
+    const now = await rawHeader(rig, 'latest');
+
+    // The control: each of these raw reads differs between H and the new head.
+    const atBoth = async (to: Address, artifact: string, fn: string, args: readonly unknown[]) => ({
+      atH: await rawCall<unknown>(rig, to, artifact, fn, args, H.number),
+      atNow: await rawCall<unknown>(rig, to, artifact, fn, args, now.number),
+    });
+    const version = await atBoth(rig.addresses.matching, 'OspexMatching', 's_version', [maker.address]);
+    const registered = await atBoth(rig.addresses.matching, 'OspexMatching', 'isCourier', [maker.address, rig.addresses.relay]);
+    const floor = await atBoth(rig.addresses.matching, 'OspexMatching', 'getFloor', [maker.address, floorAt.gameId, floorAt.scorer, floorAt.lineTicks]);
+    const market = await atBoth(rig.addresses.markets, 'OspexMarkets', 'getMarketId', [empty.gameId, empty.scorer, empty.lineTicks]);
+    const held = await atBoth(rig.addresses.positions, 'OspexPositions', 's_held', [1n, maker.address]);
+    const side0 = await atBoth(rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, maker.address, 0]);
+    const side1 = await atBoth(rig.addresses.positions, 'OspexPositions', 'getPosition', [1n, maker.address, 1]);
+    for (const r of [version, registered, floor, market, held, side0, side1]) expect(r.atNow).not.toEqual(r.atH);
+    // And the cut at the new head gives each new value.
+    const later = await readCut(nodeFor(rig.url), set, { H: now, finalTip: now }, scope);
+    expect(later.kind).toBe('cut');
+    if (later.kind === 'cut') {
+      const p0 = side0.atNow as { risk: bigint; profit: bigint };
+      const p1 = side1.atNow as { risk: bigint; profit: bigint };
+      expect(later.cut).toMatchObject({ versionAtH: version.atNow, registered: registered.atNow, floors: [{ line: floorAt, floor: floor.atNow }] });
+      expect(later.cut.lines[0]).toMatchObject({ marketId: 1n, held: held.atNow, positions: [{ risk: p0.risk, profit: p0.profit }, { risk: p1.risk, profit: p1.profit }] });
+      expect(later.cut.lines[1]?.marketId).toBe(market.atNow);
+    }
+
+    // The cut at H: every one of them as it stood at H, each a literal worked from the one fill and the one floor.
+    const a = await readCut(nodeFor(rig.url), set, { H, finalTip: H }, scope);
+    expect(a.kind).toBe('cut');
+    if (a.kind !== 'cut') return;
+    expect(a.cut).toMatchObject({ versionAtH: 0n, versionAtFinalTip: 0n, registered: true, floors: [{ line: floorAt, floor: 5n }] });
+    expect(a.cut.lines).toEqual([
+      {
+        line: filled,
+        marketId: 1n,
+        held: 10_000n,
+        positions: [
+          { risk: 10_000n, profit: 10_000n, side: 0, claimed: false },
+          { risk: 0n, profit: 0n, side: Number((side1.atH as { side: number }).side), claimed: false },
+        ],
+      },
+      { line: empty, marketId: null, held: 0n, positions: [{ risk: 0n, profit: 0n, side: 0, claimed: false }, { risk: 0n, profit: 0n, side: 1, claimed: false }] },
+    ]);
+  });
+});
+
 export type { Address };

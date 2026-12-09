@@ -1,13 +1,14 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAddress, type Address, type Hex } from 'viem';
+import { CommanderError } from 'commander';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { claimOperation, recordTransaction } from '../../hold/journal.js';
 import { dayFileName } from '../../records/index.js';
 import { saveState, type MakerState } from '../../state/v3/index.js';
+import { v3Commands } from './index.js';
 import { readV3Status, renderV3StatusText, v3StatusExitCode } from './status.js';
 import { readV3Summary, SummaryRefused, v3SummaryExitCode } from './summary.js';
 
@@ -96,25 +97,29 @@ describe('v3 summary --month', () => {
   });
 });
 
-describe('v3 cancel-held takes no hash', () => {
-  const cli = join(process.cwd(), 'src', 'cli', 'index.ts');
-  const run = (args: string[]): { status: number | null; stderr: string } => {
-    const r = spawnSync(process.execPath, ['--import', 'tsx', cli, 'v3', 'cancel-held', ...args], { encoding: 'utf8', timeout: 60_000 });
-    return { status: r.status, stderr: r.stderr };
-  };
+/** The cancel-held line parsed in process, its output kept from the terminal: the refusal it raises, or null. */
+async function cancelHeldRefusal(args: string[]): Promise<unknown> {
+  const v3 = v3Commands();
+  const cancel = v3.commands.find((c) => c.name() === 'cancel-held');
+  if (cancel === undefined) throw new Error('the v3 command has no cancel-held');
+  cancel.exitOverride().configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
+  return v3.parseAsync(['cancel-held', ...args], { from: 'user' }).then(
+    () => null,
+    (e: unknown) => e,
+  );
+}
 
-  it('a typed hash as an argument: refused at the arguments, exit 1', () => {
-    const f = folder();
-    mkdirSync(join(f, 'x'));
-    const r = run(['-c', join(f, 'x', 'made-up.yaml'), TX]);
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain('too many arguments');
+describe('v3 cancel-held takes no hash', () => {
+  it('a typed hash as an argument: refused at the arguments, exit 1', async () => {
+    const refusal = await cancelHeldRefusal(['-c', join(folder(), 'made-up.yaml'), TX]);
+    expect(refusal).toBeInstanceOf(CommanderError);
+    expect(refusal).toMatchObject({ code: 'commander.excessArguments', exitCode: 1, message: expect.stringContaining('too many arguments') });
   });
 
-  it('a hash given as an option: refused at the arguments, exit 1', () => {
-    const r = run(['-c', join(folder(), 'made-up.yaml'), '--tx', TX]);
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("unknown option '--tx'");
+  it('a hash given as an option: refused at the arguments, exit 1', async () => {
+    const refusal = await cancelHeldRefusal(['-c', join(folder(), 'made-up.yaml'), '--tx', TX]);
+    expect(refusal).toBeInstanceOf(CommanderError);
+    expect(refusal).toMatchObject({ code: 'commander.unknownOption', exitCode: 1, message: expect.stringContaining("unknown option '--tx'") });
   });
 });
 

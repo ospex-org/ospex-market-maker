@@ -46,6 +46,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { assertNoDeniedKeys, assertWireSafe, describeValue, isPlainObject, redactObject } from '../records/wire.js';
 
 import type { MarketType } from '../state/index.js';
 
@@ -140,7 +141,7 @@ const KNOWN_KINDS: ReadonlySet<string> = new Set(TELEMETRY_KINDS);
 /**
  * Field names that may carry EIP-712 signing material from a persisted
  * {@link MakerSignedPayload} / SDK `SignedCommitmentPayload` — rejected at any
- * depth by {@link assertNoSigningMaterial} (own-state SSE plan §M6/B):
+ * depth by {@link assertNoDeniedKeys}:
  *
  * - `signature` — the ECDSA signature itself; the single field most useful to
  *   an adversary (combined with the `commitment` struct, it's the entire fill
@@ -169,67 +170,6 @@ const DENIED_SIGNING_KEYS: ReadonlySet<string> = new Set([
   'commitment',
   'nonce',
 ]);
-
-// Sensitive-substring redaction patterns (own-state SSE plan §M6/B; Hermes
-// PR #64 round 1). Built from a `HEX_CLASS` template so the literal regex
-// shape never appears as a contiguous run in this file's source — keeps the
-// secret-scan check below from self-matching on these definitions.
-const HEX_CLASS = '[0-9a-fA-F]';
-// A bare 65-byte ECDSA signature anywhere in a string value — the actual
-// bearer credential. Matches any run of 130+ hex chars (NOT only an
-// `0x`-prefixed exactly-130), so a signature embedded mid-hex-blob — e.g. bytes
-// 65-130 of a longer ABI/calldata hex run, where no `0x` immediately precedes
-// it — is caught too. A belt-and-braces backstop behind the structural
-// `DENIED_SIGNING_KEYS` throw + per-emit allow-list; over-redacting a long
-// non-secret hex run in a log value is acceptable.
-const ECDSA_SIG_PATTERN = new RegExp(`${HEX_CLASS}{130,}`, 'g');
-// JSON-shaped `signature` key/value with any 0x-prefixed hex value (catches
-// truncated leaks too — partial hex isn't replayable on its own, but its
-// presence is a contamination signal). Captures the key + colon + opening
-// quote run as $1 so the replacement preserves the prefix (and the
-// replacement string itself doesn't contain a literal quoted-signature-key
-// run that would self-trigger the secret-scan).
-const SIGNATURE_JSON_VALUE_PATTERN = new RegExp(`("signature"\\s*:\\s*)"0x${HEX_CLASS}*"`, 'g');
-// JSON-shaped `signedPayload` key marker. The dangerous bytes inside the
-// value are already caught by the patterns above; this tags the
-// structural-leak site for the operator. $1 captures so the replacement
-// doesn't itself carry a literal quoted-signedPayload-key run.
-const SIGNED_PAYLOAD_JSON_KEY_PATTERN = new RegExp(`("signedPayload"\\s*:)`, 'g');
-
-/**
- * Redact sensitive signing-material substrings in a single string value.
- * Order matters: the bare-signature pattern runs first so it catches the
- * actual 130-hex regardless of surrounding context; the JSON-shape patterns
- * then catch truncated leaks and structural-leak markers. Backreferences
- * (`$1`) preserve captured key prefixes so the replacement strings don't
- * themselves carry the quoted JSON-key literals that the
- * {@link ../../scripts/secret-scan.mjs} also flags.
- */
-function redactSensitiveStrings(s: string): string {
-  return s
-    .replace(ECDSA_SIG_PATTERN, '[REDACTED:ecdsa-signature]')
-    .replace(SIGNATURE_JSON_VALUE_PATTERN, '$1"[REDACTED]"')
-    .replace(SIGNED_PAYLOAD_JSON_KEY_PATTERN, '$1/* REDACTED-FIELD */');
-}
-
-/**
- * Walk `value` recursively and return a copy with every string substring run
- * through {@link redactSensitiveStrings}. Pure (does not mutate `value`); the
- * caller stringifies the returned structure. Bigints / functions / undefined /
- * non-plain objects are already rejected by `assertWireSafe` upstream, so this
- * walker only sees strings, finite numbers, booleans, nulls, arrays, and plain
- * objects.
- */
-function sanitizePayloadValues(value: unknown): unknown {
-  if (typeof value === 'string') return redactSensitiveStrings(value);
-  if (Array.isArray(value)) return value.map(sanitizePayloadValues);
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = sanitizePayloadValues(v);
-    return out;
-  }
-  return value;
-}
 
 /**
  * A run identifier — filename-safe and roughly time-sortable. Two runs started in
@@ -301,7 +241,7 @@ export class EventLog {
    * `...record`-spreading them.
    *
    * **String values are redacted** for sensitive signing patterns
-   * ({@link redactSensitiveStrings}) BEFORE stringification, so an error message
+   * ({@link redactObject}) BEFORE stringification, so an error message
    * or RPC error that incidentally contains a 130-hex signature lands in the
    * NDJSON with the signature replaced by a `[REDACTED]` marker. Redaction is
    * non-throwing because string-value contamination is incidental (the runner
@@ -321,20 +261,10 @@ export class EventLog {
       }
     }
     for (const [key, value] of Object.entries(payload)) {
-      // Boundary backstop for the signed-bundle leak (own-state SSE plan §M6/B):
-      // run the denied-key check FIRST so a careless `...record` spread that
-      // drags in `signedPayload` is reported as a sensitive-field violation
-      // (the real bug), not as a wire-safety violation about the nested string
-      // values. Walk the top-level keys with `assertNoSigningMaterial`, then
-      // recurse the value with `assertWireSafe` (which preserves the existing
-      // bigint / undefined / non-plain-object diagnostics).
-      assertNoSigningMaterial(key, value, `payload.${key}`);
-      assertWireSafe(value, `payload.${key}`);
+      assertNoDeniedKeys(key, value, `payload.${key}`, DENIED_SIGNING_KEYS, 'telemetry');
+      assertWireSafe(value, `payload.${key}`, 'telemetry');
     }
-    // String values are redacted AFTER the structural checks pass and BEFORE
-    // serialization (Hermes PR #64 round 1). The walker returns a fresh
-    // sanitized structure so the caller's `payload` object is not mutated.
-    const sanitizedPayload = sanitizePayloadValues(payload) as Record<string, unknown>;
+    const sanitizedPayload = redactObject(payload);
     const line = JSON.stringify({
       ts: new Date().toISOString(),
       runId: this.runId,
@@ -398,82 +328,6 @@ export function eventLogsExist(logDir: string, maker?: string): boolean {
     // parsed but maker absent / different → not this instance's prior run; keep scanning.
   }
   return false;
-}
-
-/**
- * Recursively reject any property name that could carry EIP-712 signing
- * material — the persisted {@link MakerSignedPayload} keys (own-state SSE plan
- * §M6/B). Called for `(key, value)` pairs starting at the payload root, then
- * recursively for every nested object / array. A hit at any depth throws
- * before the line is written, so a misshapen call site is caught in dev /
- * CI / Hermes review rather than landing as a leaked signature in the
- * scorecard NDJSON. Array elements are walked but their numeric index is
- * never a denied key (only string keys can be).
- *
- * The walker visits primitives too (it's a no-op there), so the top-level
- * caller can pass primitive values without a type-narrowing wrapper.
- */
-function assertNoSigningMaterial(key: string, value: unknown, path: string): void {
-  if (DENIED_SIGNING_KEYS.has(key)) {
-    throw new Error(
-      `telemetry: ${path} is a signing-material field — never include "${key}" in a telemetry payload (own-state SSE plan §M6/B); use an allow-list projection like commitmentEventPayload(record) instead of spreading the record`,
-    );
-  }
-  if (Array.isArray(value)) {
-    value.forEach((v, i) => {
-      // Array indices are numeric; they can never match a denied key, so we
-      // just recurse into objects nested inside the array.
-      if (v !== null && typeof v === 'object') {
-        for (const [k, nested] of Object.entries(v)) assertNoSigningMaterial(k, nested, `${path}[${i}].${k}`);
-      }
-    });
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const [k, nested] of Object.entries(value)) assertNoSigningMaterial(k, nested, `${path}.${k}`);
-  }
-}
-
-/** Recursively reject anything `JSON.stringify` would drop / mangle / can't represent precisely — the event log is a stable wire contract, so fail closed (DESIGN §11, AGENT_CONTRACT). */
-function assertWireSafe(value: unknown, path: string): void {
-  if (typeof value === 'bigint') {
-    throw new Error(`telemetry: ${path} is a bigint (${value}n) — stringify it (the AGENT_CONTRACT numeric rule: wei6 / block numbers are decimal strings)`);
-  }
-  if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
-    const what = value === undefined ? 'undefined' : `a ${typeof value}`;
-    throw new Error(`telemetry: ${path} is ${what} — not JSON-representable; emit a string, number, boolean, null, plain object, or array`);
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new Error(`telemetry: ${path} is ${value} — NaN / Infinity serialize to null; emit a finite number or a string`);
-    }
-    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new Error(`telemetry: ${path} is ${value}, an integer beyond Number.MAX_SAFE_INTEGER — emit it as a decimal string (AGENT_CONTRACT numeric rule)`);
-    }
-    return;
-  }
-  if (typeof value === 'string' || typeof value === 'boolean' || value === null) return;
-  if (Array.isArray(value)) {
-    value.forEach((v, i) => assertWireSafe(v, `${path}[${i}]`));
-    return;
-  }
-  // a non-null, non-array object
-  if (!isPlainObject(value)) {
-    throw new Error(`telemetry: ${path} is ${describeValue(value)} — JSON.stringify would lose or mangle it; flatten it to a plain object first`);
-  }
-  for (const [k, v] of Object.entries(value)) assertWireSafe(v, `${path}.${k}`);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
-}
-
-function describeValue(value: unknown): string {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'an array';
-  if (typeof value !== 'object') return `a ${typeof value}`;
-  const name = (value as { constructor?: { name?: string } }).constructor?.name;
-  return name ? `a ${name}` : 'an unusual object';
 }
 
 // ── run summary (the `ospex-mm summary` aggregator — DESIGN §11, §2.3) ────────

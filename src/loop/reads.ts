@@ -1,0 +1,180 @@
+import type { Address, Hex } from 'viem';
+
+import { readCut, readFills, readGameOnce, readHeads, walk, type BettingSet, type BlockRef, type ChainNode, type Cut, type Fill, type GameIdentity, type LineKey, type Skip } from '../chain/index.js';
+import type { FeedClient, Instant, OddsAnswer } from '../feed/index.js';
+import { chooseLowest, tieBeforeFeed, tieWithRow, type TieAnswer, type Tied } from '../policy/tie.js';
+import { distinctLines, lineOfPrice, priceGame } from './markets.js';
+
+/** A block the maker holds a fill in, not yet shown final: its number and hash. */
+export interface BlockMark {
+  number: bigint;
+  hash: Hex;
+}
+
+/** What one pass's read phase is given: no signer, no sender, nothing that writes. */
+export interface ReadInput {
+  passId: number;
+  set: BettingSet;
+  account: Address;
+  /** The fills cursor: the first block not yet read. */
+  cursorNext: bigint;
+  /** The maker's own record of the last final block, or null. */
+  finalSeen: BlockMark | null;
+  /** Games with a signature or a fill on a line, not known to have ended. */
+  trackedGames: readonly bigint[];
+  /** Lines held, or with a counted signature. */
+  heldLines: readonly LineKey[];
+  /** Blocks of fills not yet shown final: each is checked against H's chain. */
+  openFillBlocks: readonly BlockMark[];
+  /** Games whose identity is known: never read again. */
+  identities: readonly GameIdentity[];
+  /** The courier's published reporters, read this pass. */
+  published: readonly Address[];
+  marginBps: number;
+  /** The open list's page size; the adapter's own unless a test asks for another. */
+  pageSize?: bigint;
+}
+
+/** What a block of a fill turned out to be at H: on H's chain or not. */
+export interface BlockOnChain extends BlockMark {
+  onChain: boolean;
+}
+
+/** A complete read phase: one coherent cut, completed for every candidate line, and everything read beside it. */
+export interface ReadResult {
+  passId: number;
+  H: BlockRef;
+  F: BlockRef;
+  /** H when F is at or above H, else F: the highest block of H's chain that is final. */
+  finalTip: BlockRef;
+  cut: Cut;
+  /** Identities read this pass, for games not known before. */
+  identities: GameIdentity[];
+  /** Each open game's tie, after the feed's row where it was read; the lowest of copies is chosen by `chooseLowest`. */
+  ties: TieAnswer[];
+  /** Each row read this pass: its game, and the feed's bounded earliest start. */
+  matchTimes: Array<{ gameId: bigint; matchTime: Instant }>;
+  /** The chosen game for each key, and its odds as read this pass. */
+  odds: Array<{ gameId: bigint; answer: OddsAnswer }>;
+  /** The lines the feed's numbers name this pass, each in the cut's scope with its floor. */
+  candidates: LineKey[];
+  matched: Fill[];
+  skipped: Skip[];
+  /** The cursor after the fills read. */
+  cursorNext: bigint;
+  blocks: BlockOnChain[];
+}
+
+export type ReadOutcome = { kind: 'read'; result: ReadResult } | { kind: 'incomplete'; detail: string };
+
+/** The clients the read phase uses: the node and the feed, both read only. */
+export interface ReadClients {
+  node: ChainNode;
+  feed: FeedClient;
+}
+
+/** A block named by number and hash only, for a walk that checks the hash the chain holds at that number. */
+function markRef(mark: BlockMark): BlockRef {
+  return { number: mark.number, hash: mark.hash, parentHash: mark.hash, timestamp: 0n };
+}
+
+/**
+ * One pass's reads, in order: H and F, the walk that proves H on F's chain, the open list and each new game's
+ * identity, the tie's tests 1 and 2, the feed for the games that pass them, the cut completed at the same H and final
+ * tip for every line held, counted or named by the feed, the fills from the cursor to H, and each held fill's block
+ * against H's chain. Any read that fails makes the whole phase incomplete: nothing partial is returned.
+ */
+export async function readPhase(input: ReadInput, clients: ReadClients): Promise<ReadOutcome> {
+  const { node, feed } = clients;
+  const { set, account } = input;
+  const heads = await readHeads(node);
+  if (heads.kind === 'incomplete') return heads;
+  const { H, F } = heads;
+  if (F === null) return { kind: 'incomplete', detail: 'the node gave no finalized block' };
+  const joined = await walk(node, H, F);
+  if (joined.kind === 'incomplete') return joined;
+  if (joined.kind === 'apart') return { kind: 'incomplete', detail: `H ${H.number} (${H.hash}) is not on F's chain: at ${joined.at} the walk found ${joined.found.hash}` };
+  const known = joined.headers;
+  const seen = input.finalSeen;
+  if (seen !== null) {
+    const there = [...known, F].find((b) => b.number === seen.number);
+    if (there !== undefined && there.hash.toLowerCase() !== seen.hash.toLowerCase()) {
+      return { kind: 'incomplete', detail: `the final block ${seen.number} is ${there.hash} on this chain, and the maker's record holds ${seen.hash}` };
+    }
+  }
+  const at = { H, finalTip: joined.finalTip };
+  const base = { account, trackedGames: input.trackedGames, ...(input.pageSize === undefined ? {} : { pageSize: input.pageSize }) };
+  const first = await readCut(node, set, at, { ...base, lines: [], signLines: [] });
+  if (first.kind === 'incomplete') return first;
+
+  const identities = new Map(input.identities.map((g) => [g.gameId, g]));
+  const fresh: GameIdentity[] = [];
+  for (const open of first.cut.openGames) {
+    if (identities.has(open.gameId)) continue;
+    const once = await readGameOnce(node, set, open.gameId, H);
+    if (once.kind === 'incomplete') return once;
+    if (once.kind === 'game') {
+      identities.set(open.gameId, once.game);
+      fresh.push(once.game);
+    }
+  }
+
+  const ties: TieAnswer[] = [];
+  const matchTimes: ReadResult['matchTimes'] = [];
+  for (const open of first.cut.openGames) {
+    const identity = identities.get(open.gameId);
+    if (identity === undefined) continue;
+    const before = tieBeforeFeed(open, identity, input.published, H.timestamp);
+    if (before.kind !== 'readFeed') {
+      ties.push(before);
+      continue;
+    }
+    const row = await feed.gameRow(before.key);
+    if (row.kind === 'row') matchTimes.push({ gameId: open.gameId, matchTime: row.matchTime });
+    ties.push(tieWithRow(open, identity, before.key, row));
+  }
+  const tied = ties.filter((t): t is Tied => t.kind === 'tied');
+  const { chosen } = chooseLowest(tied);
+  const odds: ReadResult['odds'] = [];
+  const candidates: LineKey[] = [];
+  for (const [key, gameId] of chosen) {
+    const answer = await feed.gameOdds(key);
+    odds.push({ gameId, answer });
+    if (answer.kind !== 'odds') continue;
+    for (const price of priceGame(answer, input.marginBps)) if (price.kind === 'priced') candidates.push(lineOfPrice(set, gameId, price));
+  }
+
+  const lines = distinctLines([...input.heldLines, ...candidates]);
+  const whole = await readCut(node, set, at, { ...base, lines, signLines: distinctLines(candidates) });
+  if (whole.kind === 'incomplete') return whole;
+  const fills = await readFills(node, set, account, { next: input.cursorNext }, H);
+  if (fills.kind === 'incomplete') return fills;
+
+  const blocks: BlockOnChain[] = [];
+  for (const mark of input.openFillBlocks) {
+    if (mark.number > H.number) return { kind: 'incomplete', detail: `a fill's block ${mark.number} is above H ${H.number}` };
+    const w = await walk(node, H, markRef(mark), known);
+    if (w.kind === 'incomplete') return w;
+    blocks.push({ ...mark, onChain: w.kind === 'joined' });
+  }
+
+  return {
+    kind: 'read',
+    result: {
+      passId: input.passId,
+      H,
+      F,
+      finalTip: joined.finalTip,
+      cut: whole.cut,
+      identities: fresh,
+      ties,
+      matchTimes,
+      odds,
+      candidates: distinctLines(candidates),
+      matched: fills.matched,
+      skipped: fills.skipped,
+      cursorNext: fills.cursor.next,
+      blocks,
+    },
+  };
+}

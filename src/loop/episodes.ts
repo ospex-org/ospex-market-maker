@@ -1,0 +1,96 @@
+import { spawnSync } from 'node:child_process';
+
+import { printLifecycle, type EventWriter } from '../records/index.js';
+import { DAY_MS, REQUEST_TIMEOUT_MS } from './limits.js';
+
+/** What can stop working: the chain, the feed or the courier. */
+export type Quiet = 'chain' | 'feed' | 'courier';
+
+/**
+ * What can hold a signature for an episode: the balance, the allowance, a floor, the courier's budget, the version not
+ * final, the relay not registered, or a number older than the staleness ceiling.
+ */
+export type Hold = 'balance' | 'allowance' | 'floor' | 'budget' | 'version' | 'registration' | 'stale';
+
+/** The kind a report is sent under: the report command's first argument after its own. */
+export type ReportKind = 'not working' | 'working' | 'held' | 'released' | 'cap held' | 'cap released' | 'approval low';
+
+/**
+ * Runs the report command once, with no shell: its program and arguments, then the kind and one line. Records its exit
+ * status, or why it did not run, and never tries it again.
+ */
+export function runReport(command: readonly string[] | null, kind: ReportKind, line: string, writer: EventWriter): void {
+  const [program, ...args] = command ?? [];
+  if (program === undefined) return;
+  const ran = spawnSync(program, [...args, kind, line.replace(/[\r\n]+/g, ' ')], { shell: false, stdio: 'ignore', timeout: REQUEST_TIMEOUT_MS });
+  const error = ran.error === undefined ? null : 'code' in ran.error ? ran.error.code : ran.error.name;
+  writer.write('reported', { report: kind, status: ran.status, signal: ran.signal, error: typeof error === 'string' ? error : null });
+}
+
+/**
+ * Episodes: something not working, or a hold. Each is written and reported once when it begins, again once a day while
+ * it lasts, and once when it ends. A pass that finds nothing new writes nothing.
+ */
+export class Episodes {
+  readonly #open = new Map<string, number>();
+  readonly #writer: EventWriter;
+  readonly #command: readonly string[] | null;
+  readonly #wallMs: () => number;
+  readonly #out: { write(text: string): unknown };
+
+  constructor(writer: EventWriter, command: readonly string[] | null, wallMs: () => number, out: { write(text: string): unknown }) {
+    this.#writer = writer;
+    this.#command = command;
+    this.#wallMs = wallMs;
+    this.#out = out;
+  }
+
+  /** Whether an episode is open. */
+  isOpen(key: string): boolean {
+    return this.#open.has(key);
+  }
+
+  /** A quiet chain, feed or courier: written and reported when it begins and once a day while it lasts. */
+  notWorking(what: Quiet, detail: string): void {
+    if (!this.#due(`quiet:${what}`)) return;
+    this.#writer.write('notWorking', { what, state: 'not working', detail });
+    printLifecycle('not working', `${what}: ${detail}`, this.#out);
+    runReport(this.#command, 'not working', `${what}: ${detail}`, this.#writer);
+  }
+
+  /** The chain, feed or courier working again: written and reported once, only after an episode. */
+  working(what: Quiet): void {
+    if (!this.#open.delete(`quiet:${what}`)) return;
+    this.#writer.write('notWorking', { what, state: 'working' });
+    runReport(this.#command, 'working', what, this.#writer);
+  }
+
+  /** A hold on one key: written when it begins, and once a day while it lasts; reported for the balance and the allowance. */
+  held(hold: Hold, key: string, detail: Record<string, unknown>): void {
+    if (!this.#due(`hold:${hold}:${key}`)) return;
+    this.#writer.write('held', { hold, key, state: 'held', ...detail });
+    if (hold === 'balance' || hold === 'allowance') runReport(this.#command, 'held', `${hold}: ${key}`, this.#writer);
+  }
+
+  /** A hold's end: written once, only after an episode. */
+  released(hold: Hold, key: string): void {
+    if (!this.#open.delete(`hold:${hold}:${key}`)) return;
+    this.#writer.write('held', { hold, key, state: 'released' });
+    if (hold === 'balance' || hold === 'allowance') runReport(this.#command, 'released', `${hold}: ${key}`, this.#writer);
+  }
+
+  /** The open hold keys of one kind. */
+  openHolds(hold: Hold): string[] {
+    const prefix = `hold:${hold}:`;
+    return [...this.#open.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+  }
+
+  /** Whether an episode is to be written now: it is new, or a day has passed since it was last written. */
+  #due(key: string): boolean {
+    const now = this.#wallMs();
+    const last = this.#open.get(key);
+    if (last !== undefined && now - last < DAY_MS) return false;
+    this.#open.set(key, now);
+    return true;
+  }
+}

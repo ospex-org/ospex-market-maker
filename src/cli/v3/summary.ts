@@ -18,6 +18,8 @@ export interface FillRow {
   final: boolean;
   /** Lines that wrote the same identity again; each counts once. */
   repeats: number;
+  /** Its settlement from its game's `gameEnded` line in the month: the outcome, the result and the net, or null. */
+  settlement: { outcome: number | null; result: string | null; net: string | null } | null;
 }
 
 /** A month's table: each event kind's count, the fills by identity, and every line or file it could not place. */
@@ -45,10 +47,27 @@ function identityOf(event: Record<string, unknown>): string | null {
   return typeof event.identity === 'string' ? event.identity : null;
 }
 
+function textOrNull(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+/** A `gameEnded` line's fills: each one's identity and settlement, where the line gives them as written. */
+function settlementsOf(event: Record<string, unknown>): Array<{ identity: string; settlement: NonNullable<FillRow['settlement']> }> {
+  if (!Array.isArray(event.fills)) return [];
+  const out: Array<{ identity: string; settlement: NonNullable<FillRow['settlement']> }> = [];
+  for (const f of event.fills) {
+    if (typeof f !== 'object' || f === null || !('identity' in f) || typeof f.identity !== 'string') continue;
+    const outcome = 'outcome' in f && typeof f.outcome === 'number' ? f.outcome : null;
+    out.push({ identity: f.identity, settlement: { outcome, result: 'result' in f ? textOrNull(f.result) : null, net: 'net' in f ? textOrNull(f.net) : null } });
+  }
+  return out;
+}
+
 /**
  * The month's table from the event files in the state folder, read in either form. A fill is one row by its identity,
  * however many lines wrote it; a `fillMarked` line marks it outside the canonical chain and keeps it; a `fillFinal`
- * line marks it final. A line that is not a known event is listed with its raw text, never dropped.
+ * line marks it final; its game's `gameEnded` line, the first in the month for that fill, gives its settlement. A line
+ * that is not a known event is listed with its raw text, never dropped.
  */
 export function readV3Summary(stateDir: string, month: string): V3Summary {
   if (!MONTH.test(month)) throw new SummaryRefused(month);
@@ -56,6 +75,7 @@ export function readV3Summary(stateDir: string, month: string): V3Summary {
   const counts = Object.fromEntries(EVENT_KINDS.map((k) => [k, 0])) as Record<EventKind, number>;
   const fills = new Map<string, FillRow>();
   const unplaced: V3Summary['unplaced'] = [];
+  const settlements = new Map<string, NonNullable<FillRow['settlement']>>();
   for (const line of lines) {
     if (line.kind === 'unplaced') {
       unplaced.push({ day: line.day, raw: line.raw, why: line.why });
@@ -63,11 +83,15 @@ export function readV3Summary(stateDir: string, month: string): V3Summary {
     }
     const { event } = line;
     counts[event.kind] += 1;
+    if (event.kind === 'gameEnded') {
+      for (const s of settlementsOf(event)) if (!settlements.has(s.identity)) settlements.set(s.identity, s.settlement);
+      continue;
+    }
     const identity = identityOf(event);
     if (identity === null) continue;
     const row = fills.get(identity);
     if (event.kind === 'fill') {
-      if (row === undefined) fills.set(identity, { identity, day: line.day, fields: { ...event }, canonical: event.canonical !== false, final: false, repeats: 0 });
+      if (row === undefined) fills.set(identity, { identity, day: line.day, fields: { ...event }, canonical: event.canonical !== false, final: false, repeats: 0, settlement: null });
       else row.repeats += 1;
     } else if (event.kind === 'fillMarked' && row !== undefined) {
       row.canonical = event.canonical !== false;
@@ -75,6 +99,7 @@ export function readV3Summary(stateDir: string, month: string): V3Summary {
       row.final = true;
     }
   }
+  for (const row of fills.values()) row.settlement = settlements.get(row.identity) ?? null;
   return { month, counts, fills: [...fills.values()], unplaced, otherFiles };
 }
 
@@ -100,7 +125,8 @@ export function renderV3SummaryText(summary: V3Summary, out: { write(s: string):
   lines.push(`fills: ${active.length} canonical, ${summary.fills.length - active.length} in dropped blocks`);
   for (const f of summary.fills) {
     const cells = FILL_FIELDS.map((k) => `${k} ${text(f.fields[k])}`).join(', ');
-    lines.push(`  ${f.day} ${f.identity}: ${cells}; ${f.canonical ? 'canonical' : 'dropped block'}${f.final ? ', final' : ''}${f.repeats > 0 ? `, written ${f.repeats + 1} times` : ''}`);
+    const settled = f.settlement === null ? 'not settled in this month' : `${f.settlement.result ?? 'no result'}, net ${f.settlement.net ?? 'none'}`;
+    lines.push(`  ${f.day} ${f.identity}: ${cells}; ${f.canonical ? 'canonical' : 'dropped block'}${f.final ? ', final' : ''}${f.repeats > 0 ? `, written ${f.repeats + 1} times` : ''}; ${settled}`);
   }
   if (summary.unplaced.length > 0) {
     lines.push(`lines not placed: ${summary.unplaced.length}`);

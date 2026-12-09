@@ -98,6 +98,7 @@ export function startMaker(deps: StartDeps): StartAnswer {
     finalSeen: null,
     hold: { id: holdId, lastRead: null },
     capTrip: null,
+    settled: [],
   };
   saveState(stateDir, state);
   const records: RecordsFound = loaded.kind === 'none' ? 'none' : 'unreadable';

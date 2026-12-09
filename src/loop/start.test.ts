@@ -75,7 +75,7 @@ function world(lockFolder = folder('locks'), stateDir = folder('state')) {
   return { deps, out, kinds, reported, lockFolder, stateDir };
 }
 
-const stateWith = (hold: MakerState['hold'], account: Address = ACCOUNT): MakerState => ({ account, reservations: [], fills: [], cursor: { next: 80_000_000n, day: '2026-12-08' }, finalSeen: null, hold, capTrip: null });
+const stateWith = (hold: MakerState['hold'], account: Address = ACCOUNT): MakerState => ({ account, reservations: [], fills: [], cursor: { next: 80_000_000n, day: '2026-12-08' }, finalSeen: null, hold, capTrip: null, settled: [] });
 
 describe('a start', () => {
   it('with no records takes both locks and starts held: a random hold id, its fills to be read from the deploy block, saved before any pass', () => {

@@ -1,7 +1,7 @@
 import { orderHash, packNonce, signOrder, signStop, type OspexOrder, type TypedDataSigner } from '@ospex/rules';
 import { getAddress, type Address, type Hex } from 'viem';
 
-import { GAME_STATUS, type BettingSet, type GameIdentity, type LineKey } from '../chain/index.js';
+import { GAME_STATUS, type BettingSet, type Fill, type GameIdentity, type LineKey } from '../chain/index.js';
 import { orderToWire, type CourierClient, type HandOff, type OrderRecord, type PostAnswer, type StopResult } from '../courier/index.js';
 import type { OperationRead } from '../hold/journal.js';
 import { HAND_STEP, judgeHold } from '../hold/release.js';
@@ -20,6 +20,7 @@ import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
 import { distinctLines, priceGame } from './markets.js';
 import type { BlockMark, ReadInput, ReadResult } from './reads.js';
+import { fillSettlement, marketKey, OUTCOME, type MarketAt } from './settle.js';
 
 /** The courier as the pass uses it: post, stop, a record by hash, a game's and a market's pages, and the status. */
 export type CourierPort = Pick<CourierClient, 'post' | 'stop' | 'record' | 'bookGame' | 'bookMarket' | 'status'>;
@@ -77,8 +78,8 @@ export interface LoopMemory {
   lostRace: Map<string, bigint>;
   /** Hashes stopped, ended or refused, with their expiry: never signed again while they could still be made. */
   spent: Map<string, bigint>;
-  /** The games known to have ended. */
-  ended: Set<bigint>;
+  /** The games known to have ended, each with its status at the end. */
+  ended: Map<bigint, number>;
   /** The market sides whose quotes were stopped to be replaced, with why, until a quote is signed there. */
   replacing: Map<string, WantKind>;
   /** The orders signed by this process whose post has no known answer, by hash: replayed as they are, never re-signed. */
@@ -102,7 +103,7 @@ export function freshMemory(): LoopMemory {
     prices: new Map(),
     lostRace: new Map(),
     spent: new Map(),
-    ended: new Set(),
+    ended: new Map(),
     replacing: new Map(),
     signatures: new Map(),
     stopRefused: new Set(),
@@ -261,7 +262,64 @@ class PassWork {
       published,
       marginBps: this.#deps.settings.marginBps,
       holdTx: this.#operation?.kind === 'recorded' ? this.#operation.txHash : null,
+      settling: this.#settling(),
     };
+  }
+
+  /** The ended games with canonical fills whose `gameEnded` line is not written yet, each with those fills. */
+  #unsettled(): Array<{ gameId: bigint; status: number; fills: Fill[] }> {
+    const done = new Set(this.state.settled.map((s) => s.gameId));
+    const out: Array<{ gameId: bigint; status: number; fills: Fill[] }> = [];
+    for (const [gameId, status] of this.#memory.ended) {
+      if (done.has(gameId)) continue;
+      const fills = this.state.fills.filter((f) => f.canonical && f.fill.gameId === gameId).map((f) => f.fill);
+      if (fills.length > 0) out.push({ gameId, status, fills });
+    }
+    return out;
+  }
+
+  /** The markets whose outcome the next read asks: those of scored games with fills not yet settled, each once. */
+  #settling(): MarketAt[] {
+    const markets = new Map<string, MarketAt>();
+    for (const g of this.#unsettled()) {
+      if (g.status !== GAME_STATUS.scored) continue;
+      for (const f of g.fills) markets.set(marketKey(f), { gameId: f.gameId, scorer: f.scorer, lineTicks: f.lineTicks });
+    }
+    return [...markets.values()];
+  }
+
+  /**
+   * Each ended game's settlement, written once: a scored game's fills on their markets' outcomes read at the final
+   * tip, a voided or released game's fills as Void, zero net. A game whose every market has no outcome yet waits for a
+   * later pass. The line is written before the game is kept as settled in the state.
+   */
+  #settleGames(r: ReadResult): void {
+    const outcomes = new Map(r.outcomes.map((o) => [marketKey(o), o.outcome]));
+    const added: MakerState['settled'] = [];
+    for (const g of this.#unsettled()) {
+      const outcomeOf = (f: Fill): number | null => (g.status === GAME_STATUS.scored ? (outcomes.get(marketKey(f)) ?? null) : OUTCOME.void);
+      const rows = g.fills.map((f) => {
+        const outcome = outcomeOf(f);
+        return { f, outcome, settled: outcome === null ? null : fillSettlement(f, outcome) };
+      });
+      if (rows.some((x) => x.settled === null)) continue;
+      this.#deps.writer.write('gameEnded', {
+        gameId: g.gameId.toString(),
+        status: g.status,
+        finalTip: r.finalTip.number.toString(),
+        fills: rows.map(({ f, outcome, settled }) => ({
+          identity: fillIdentity(f),
+          scorer: f.scorer,
+          lineTicks: f.lineTicks,
+          positionType: f.makerPositionType,
+          outcome,
+          result: settled?.result ?? null,
+          net: settled?.net.toString() ?? null,
+        })),
+      });
+      added.push({ gameId: g.gameId });
+    }
+    if (added.length > 0) this.state = { ...this.state, settled: [...this.state.settled, ...added] };
   }
 
   /** An incomplete pass: the stops still unanswered are sent again, and nothing is signed. */
@@ -279,9 +337,10 @@ class PassWork {
     const { settings, set } = this.#deps;
     m.lastHeader = r.H.number;
     for (const g of r.identities) m.identities.set(g.gameId, g);
-    for (const g of r.cut.offList) if (ENDED.has(g.status)) m.ended.add(g.gameId);
+    for (const g of r.cut.offList) if (ENDED.has(g.status)) m.ended.set(g.gameId, g.status);
     for (const [hash, expiry] of m.spent) if (expiry <= r.H.timestamp) m.spent.delete(hash);
     this.#recordFills(r);
+    this.#settleGames(r);
     await this.#reconcile(r);
     const startStops = await this.#startInventory(r);
     this.#hold(r);

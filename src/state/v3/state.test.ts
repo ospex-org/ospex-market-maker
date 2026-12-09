@@ -60,7 +60,7 @@ function fill(blockNumber: bigint, blockSalt: number, orderSalt: number, change:
 }
 
 function emptyState(): MakerState {
-  return { account: MAKER, reservations: [], fills: [], cursor: { next: CURSOR, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null };
+  return { account: MAKER, reservations: [], fills: [], cursor: { next: CURSOR, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null, settled: [] };
 }
 
 function fullState(): MakerState {
@@ -89,6 +89,7 @@ function fullState(): MakerState {
     finalSeen: { number: 999n, hash: hashOf(0xf9) },
     hold: { id: 'hold-1', lastRead: 'pending' },
     capTrip: { threshold: 50_000_000n, matchedAtTrip: 50_040_000n, residualAtTrip: 7_900_000n, tripBlockNumber: 1_001n, tripBlockHash: hashOf(0xb1), allotments: [{ key: `429:${SPREAD}:0`, amount: 100_000n }] },
+    settled: [{ gameId: 428n }],
   };
 }
 

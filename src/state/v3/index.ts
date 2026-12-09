@@ -86,6 +86,9 @@ const FINAL_SPEC = { number: 'big', hash: 'hex' } as const satisfies Spec;
 /** The hold after lost records: its id, and what was last read of its operation, which the maker never writes. */
 const HOLD_SPEC = { id: 'text', lastRead: 'textOrNull' } as const satisfies Spec;
 
+/** A game whose fills' settlement is written: its id. */
+const SETTLED_SPEC = { gameId: 'big' } as const satisfies Spec;
+
 /** The cap's kept trip, its budget keys apart. */
 const TRIP_SPEC = { threshold: 'big', matchedAtTrip: 'big', residualAtTrip: 'big', tripBlockNumber: 'big', tripBlockHash: 'hex' } as const satisfies Spec;
 
@@ -104,6 +107,8 @@ export interface MakerState {
   finalSeen: Shape<typeof FINAL_SPEC> | null;
   hold: Shape<typeof HOLD_SPEC> | null;
   capTrip: StoredTrip | null;
+  /** The ended games whose `gameEnded` line is written, each once. */
+  settled: Array<Shape<typeof SETTLED_SPEC>>;
 }
 
 const RESERVATION_STATES: ReadonlySet<string> = new Set(['posting', 'live', 'stopping', 'unresolved', 'stopped', 'handedOff']);
@@ -173,11 +178,12 @@ export function encodeState(state: MakerState): string {
     finalSeen: state.finalSeen === null ? null : encodeShape(FINAL_SPEC, state.finalSeen),
     hold: state.hold === null ? null : encodeShape(HOLD_SPEC, state.hold),
     capTrip: state.capTrip === null ? null : { ...encodeShape(TRIP_SPEC, state.capTrip), allotments: state.capTrip.allotments.map((a) => encodeShape(ALLOTMENT_SPEC, a)) },
+    settled: state.settled.map((s) => encodeShape(SETTLED_SPEC, s)),
   });
 }
 
 /** The top-level keys of a state file, each once. */
-const STATE_KEYS = ['format', 'account', 'reservations', 'fills', 'cursor', 'finalSeen', 'hold', 'capTrip'];
+const STATE_KEYS = ['format', 'account', 'reservations', 'fills', 'cursor', 'finalSeen', 'hold', 'capTrip', 'settled'];
 
 /** A part that may be null: null, or the part read by its decoder. */
 function nullOr<T>(raw: unknown, decode: (value: unknown) => T | string): T | null | string {
@@ -230,7 +236,9 @@ export function decodeState(text: string): MakerState | string {
     return typeof list === 'string' ? list : { ...trip, allotments: list };
   });
   if (typeof capTrip === 'string') return capTrip;
-  return { account: getAddress(account.value), reservations, fills, cursor, finalSeen, hold, capTrip };
+  const settled = decodeList(top.settled, 'settled', (v, at) => decodeShape(SETTLED_SPEC, v, at));
+  if (typeof settled === 'string') return settled;
+  return { account: getAddress(account.value), reservations, fills, cursor, finalSeen, hold, capTrip, settled };
 }
 
 /** The state in a folder: none yet, the state, or a file that cannot be read as one, with why. */

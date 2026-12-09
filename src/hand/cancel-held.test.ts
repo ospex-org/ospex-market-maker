@@ -53,7 +53,7 @@ const BLOCK: BlockRef = { number: 500n, hash: hashOf(500n), parentHash: hashOf(4
 const CUT: HoldCut = { H: { ...BLOCK, number: 510n, hash: hashOf(510n) }, finalTip: { ...BLOCK, number: 505n, hash: hashOf(505n) }, versionAtH: V, versionAtFinalTip: V };
 
 function stateWith(hold: string | null, account: Address = ACCOUNT): MakerState {
-  return { account, reservations: [], fills: [], cursor: { next: 1n, day: '2026-12-09' }, finalSeen: null, hold: hold === null ? null : { id: hold, lastRead: null }, capTrip: null };
+  return { account, reservations: [], fills: [], cursor: { next: 1n, day: '2026-12-09' }, finalSeen: null, hold: hold === null ? null : { id: hold, lastRead: null }, capTrip: null, settled: [] };
 }
 
 let unlocked: HandSigner;

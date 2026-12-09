@@ -5,6 +5,7 @@ import type { FeedClient, Instant, OddsAnswer } from '../feed/index.js';
 import type { Finality, HandStepFacts } from '../hold/release.js';
 import { chooseLowest, tieBeforeFeed, tieWithRow, type TieAnswer, type Tied } from '../policy/tie.js';
 import { distinctLines, lineOfPrice, priceGame } from './markets.js';
+import { readOutcomes, type MarketAt, type OutcomeRead } from './settle.js';
 
 /** A block the maker holds a fill in, not yet shown final: its number and hash. */
 export interface BlockMark {
@@ -34,6 +35,8 @@ export interface ReadInput {
   marginBps: number;
   /** The hold's recorded transaction, read at this cut while the maker holds; null otherwise. */
   holdTx: Hex | null;
+  /** The markets of scored games with fills not yet settled: each one's outcome is read at the final tip. */
+  settling: readonly MarketAt[];
   /** The open list's page size; the adapter's own unless a test asks for another. */
   pageSize?: bigint;
 }
@@ -68,6 +71,8 @@ export interface ReadResult {
   blocks: BlockOnChain[];
   /** The hold's operation as the node answered for it at this cut, or null where none was asked. */
   handStep: HandStepFacts | null;
+  /** Each settling market's outcome at the final tip, or null where the read gave none. */
+  outcomes: OutcomeRead[];
 }
 
 export type ReadOutcome = { kind: 'read'; result: ReadResult } | { kind: 'incomplete'; detail: string };
@@ -195,6 +200,8 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
   }
 
   const handStep = input.holdTx === null ? null : await readHandFacts(node, set, account, input.holdTx, joined.finalTip, known);
+  const outcomes = await readOutcomes(node, input.settling, joined.finalTip);
+  if (outcomes.kind === 'incomplete') return outcomes;
 
   return {
     kind: 'read',
@@ -214,6 +221,7 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
       cursorNext: fills.cursor.next,
       blocks,
       handStep,
+      outcomes: outcomes.outcomes,
     },
   };
 }

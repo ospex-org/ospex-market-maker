@@ -27,7 +27,7 @@ function folder(): string {
 }
 
 function state(hold: string | null): MakerState {
-  return { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 42n, day: '2026-12-09' }, finalSeen: { number: 40n, hash: `0x${'4'.repeat(64)}` }, hold: hold === null ? null : { id: hold, lastRead: 'notResolved: pending' }, capTrip: null };
+  return { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 42n, day: '2026-12-09' }, finalSeen: { number: 40n, hash: `0x${'4'.repeat(64)}` }, hold: hold === null ? null : { id: hold, lastRead: 'notResolved: pending' }, capTrip: null, settled: [] };
 }
 
 describe('v3 status', () => {
@@ -115,5 +115,26 @@ describe('v3 cancel-held takes no hash', () => {
     const r = run(['-c', join(folder(), 'made-up.yaml'), '--tx', TX]);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("unknown option '--tx'");
+  });
+});
+
+describe('v3 summary --month: settlements', () => {
+  it("joins each fill to its game's gameEnded line, the first in the month, and leaves a fill with none unsettled", () => {
+    const f = folder();
+    const at = '2026-12-09T02:00:00.000Z';
+    const ended = (net: string) => JSON.stringify({ at, kind: 'gameEnded', gameId: '777', status: 4, finalTip: '1002', fills: [{ identity: 'a', outcome: 2, result: 'won', net }] });
+    const lines = [
+      JSON.stringify({ at, kind: 'fill', identity: 'a', canonical: true }),
+      JSON.stringify({ at, kind: 'fill', identity: 'b', canonical: true }),
+      ended('99000'),
+      ended('1'),
+    ];
+    writeFileSync(join(f, dayFileName('2026-12-09')), `${lines.join('\n')}\n`);
+    const s = readV3Summary(f, '2026-12');
+    expect(s.counts.gameEnded).toBe(2);
+    expect(s.fills.map((r) => [r.identity, r.settlement])).toEqual([
+      ['a', { outcome: 2, result: 'won', net: '99000' }],
+      ['b', null],
+    ]);
   });
 });

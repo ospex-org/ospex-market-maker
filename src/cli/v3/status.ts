@@ -22,6 +22,8 @@ export interface V3Status {
   cursor: { next: string; day: string } | null;
   finalSeen: { number: string; hash: Hex } | null;
   capTripped: boolean;
+  /** Ended games whose settlement is written. */
+  settledGames: number;
 }
 
 function noReservations(): Record<ReservationState, number> {
@@ -42,6 +44,7 @@ export function readV3Status(stateDir: string): V3Status {
     cursor: null,
     finalSeen: null,
     capTripped: false,
+    settledGames: 0,
   };
   if (loaded.kind !== 'state') return empty;
   const s = loaded.state;
@@ -62,6 +65,7 @@ export function readV3Status(stateDir: string): V3Status {
     cursor: { next: s.cursor.next.toString(), day: s.cursor.day },
     finalSeen: s.finalSeen === null ? null : { number: s.finalSeen.number.toString(), hash: s.finalSeen.hash },
     capTripped: s.capTrip !== null,
+    settledGames: s.settled.length,
   };
 }
 
@@ -91,6 +95,7 @@ export function renderV3StatusText(status: V3Status, out: { write(s: string): un
     if (status.cursor !== null) lines.push(`fills cursor: block ${status.cursor.next}, moved on ${status.cursor.day}`);
     lines.push(status.finalSeen === null ? 'final block seen: none' : `final block seen: ${status.finalSeen.number} (${status.finalSeen.hash})`);
     lines.push(`cap tripped: ${status.capTripped ? 'yes' : 'no'}`);
+    lines.push(`ended games settled: ${status.settledGames}`);
   }
   out.write(`${lines.join('\n')}\n`);
 }

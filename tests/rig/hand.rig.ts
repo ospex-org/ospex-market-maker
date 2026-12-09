@@ -57,7 +57,7 @@ afterAll(async () => {
 function heldFolder(hold: string): string {
   const f = mkdtempSync(join(tmpdir(), 'hand-rig-'));
   folders.push(f);
-  const state: MakerState = { account, reservations: [], fills: [], cursor: { next: set.deployBlock, day: '2026-12-09' }, finalSeen: null, hold: { id: hold, lastRead: null }, capTrip: null };
+  const state: MakerState = { account, reservations: [], fills: [], cursor: { next: set.deployBlock, day: '2026-12-09' }, finalSeen: null, hold: { id: hold, lastRead: null }, capTrip: null, settled: [] };
   saveState(f, state);
   return f;
 }

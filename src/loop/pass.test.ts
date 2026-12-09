@@ -6,18 +6,19 @@ import { getAddress, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import type { BettingSet, BlockRef, Cut, LineKey } from '../chain/index.js';
+import type { BettingSet, BlockRef, Cut, Fill, LineKey } from '../chain/index.js';
 import type { BookQuote, CourierCode, GameBookAnswer, MarketBookAnswer, OrderRecord, PostAnswer, RecordAnswer, SidePage, StatusAnswer, StopAnswer } from '../courier/index.js';
 import type { Instant, OddsAnswer } from '../feed/index.js';
 import { OPERATION_FORMAT, type OperationRead } from '../hold/journal.js';
 import { cancelAllInput } from '../hand/build.js';
 import type { HandStepFacts } from '../hold/release.js';
-import { EventWriter, type EventKind } from '../records/index.js';
+import { EventWriter, readMonth, type EventKind } from '../records/index.js';
 import { parseSettings } from '../settings/index.js';
 import type { MakerState, StoredReservation } from '../state/v3/index.js';
 import { Episodes } from './episodes.js';
 import { freshMemory, runPass, stopEverything, type CourierPort, type LoopMemory, type PassDeps, type PassReport } from './pass.js';
-import type { ReadResult } from './reads.js';
+import type { ReadInput, ReadResult } from './reads.js';
+import { OUTCOME, type OutcomeRead } from './settle.js';
 
 const addr = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40, '0')}`);
 const hashOf = (n: bigint): Hex => `0x${n.toString(16).padStart(64, '0')}`;
@@ -75,6 +76,10 @@ interface World {
   finalTip?: bigint;
   /** The hold's operation as the node answers for it at this cut. */
   handStep?: HandStepFacts | null;
+  /** Tracked games off the open list, with their status at H. */
+  offList?: Array<{ gameId: bigint; status: number }>;
+  /** The settling markets' outcomes at the final tip. */
+  outcomes?: OutcomeRead[];
 }
 
 function readOf(passId: number, w: World): ReadResult {
@@ -85,7 +90,7 @@ function readOf(passId: number, w: World): ReadResult {
     finalTip: tip,
     openGames: [{ gameId: GAME, status: 2, start: START, window: 0n, day7Clock: 0n, disputedAt: 0n, league: 'nba', date: START }],
     openTotal: 1n,
-    offList: [],
+    offList: w.offList ?? [],
     balance: w.balance ?? 10_000_000n,
     allowance: 1_000_000_000n,
     versionAtH: w.versionAtH ?? 0n,
@@ -130,6 +135,7 @@ function readOf(passId: number, w: World): ReadResult {
     cursorNext: 1n,
     blocks: [],
     handStep: w.handStep ?? null,
+    outcomes: w.outcomes ?? [],
   };
 }
 
@@ -182,7 +188,8 @@ class Rig {
   readonly printed: string[] = [];
   readonly posted: Array<{ hash: Hex; signature: Hex }> = [];
   readonly stopped: Hex[][] = [];
-  state: MakerState = { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 1n, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null };
+  readonly inputs: ReadInput[] = [];
+  state: MakerState = { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 1n, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null, settled: [] };
   memory: LoopMemory = freshMemory();
   readonly deps: PassDeps;
   world: World = { H: 1000n, hTime: H_TIME, home: -115, away: -105 };
@@ -255,7 +262,10 @@ class Rig {
       set: SET,
       signer: { address: ACCOUNT, signTypedData: (args) => MAKER.signTypedData(args) },
       courier,
-      read: async (input) => ({ kind: 'read', result: readOf(input.passId, this.world), elapsedMs: 1 }),
+      read: async (input) => {
+        this.inputs.push(input);
+        return { kind: 'read', result: readOf(input.passId, this.world), elapsedMs: 1 };
+      },
       writer,
       episodes: new Episodes(writer, settings.reportCommand, () => 0, { write: (t: string) => this.printed.push(t) }),
       journal: () => this.operation,
@@ -619,5 +629,93 @@ describe('a clean shutdown', () => {
     expect(stopped).toBe(2);
     expect(r.stopped.at(-1)).toEqual(hashes);
     expect(state.reservations.map((x) => x.state)).toEqual(['stopped', 'stopped']);
+  });
+});
+
+const ENDED_GAME = 777n;
+const SCORED = 4;
+const VOIDED = 5;
+
+function fillOn(gameId: bigint, side: number, n: number): Fill {
+  return {
+    blockNumber: 900n,
+    blockHash: hashOf(900n),
+    transactionHash: hashOf(BigInt(5000 + n)),
+    logIndex: n,
+    orderHash: hashOf(BigInt(6000 + n)),
+    maker: ACCOUNT,
+    taker: addr(0xbb),
+    gameId,
+    marketId: 9n,
+    scorer: SET.spread,
+    lineTicks: -65,
+    makerPositionType: side,
+    oddsTick: 199,
+    makerRisk: 100_000n,
+    takerRisk: 99_000n,
+    orderRiskAmount: 100_000n,
+    nonce: 1n,
+    expiry: START,
+    orderMinFill: 0n,
+  };
+}
+
+function endedRig(): { r: Rig; gameEnded: () => Array<Record<string, unknown>> } {
+  const r = rig();
+  r.state = { ...r.state, fills: [{ fill: fillOn(ENDED_GAME, 0, 1), canonical: true }, { fill: fillOn(ENDED_GAME, 1, 2), canonical: true }] };
+  const folder = r.deps.writer.folder;
+  const gameEnded = (): Array<Record<string, unknown>> =>
+    readMonth(folder, '2026-11')
+      .lines.concat(readMonth(folder, '2026-12').lines)
+      .flatMap((l) => (l.kind === 'event' && l.event.kind === 'gameEnded' ? [l.event] : []));
+  return { r, gameEnded };
+}
+
+describe('an ended game: its fills settled once', () => {
+  it('scored: its market asked at the next read, each fill settled on the outcome read at the final tip, written once, kept as settled', async () => {
+    const { r, gameEnded } = endedRig();
+    await r.pass({ offList: [{ gameId: ENDED_GAME, status: SCORED }] });
+    expect(gameEnded()).toEqual([]);
+    expect(r.inputs.at(-1)?.settling).toEqual([]);
+    const market = { gameId: ENDED_GAME, scorer: SET.spread, lineTicks: -65 };
+    await r.pass({ H: 1001n, outcomes: [{ ...market, outcome: null }] });
+    expect(r.inputs.at(-1)?.settling).toEqual([market]);
+    expect(gameEnded()).toEqual([]);
+    await r.pass({ H: 1002n, outcomes: [{ ...market, outcome: OUTCOME.home }] });
+    const lines = gameEnded();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ gameId: '777', status: SCORED });
+    expect((lines[0]?.fills as Array<Record<string, unknown>>).map((f) => [f.positionType, f.outcome, f.result, f.net])).toEqual([
+      [0, OUTCOME.home, 'won', '99000'],
+      [1, OUTCOME.home, 'lost', '-100000'],
+    ]);
+    expect(r.state.settled).toEqual([{ gameId: ENDED_GAME }]);
+    await r.pass({ H: 1003n, outcomes: [] });
+    expect(r.inputs.at(-1)?.settling).toEqual([]);
+    expect(gameEnded()).toHaveLength(1);
+  });
+
+  it('voided: settled as Void, zero net, in the pass that sees it, with no outcome asked', async () => {
+    const { r, gameEnded } = endedRig();
+    await r.pass({ offList: [{ gameId: ENDED_GAME, status: VOIDED }] });
+    const lines = gameEnded();
+    expect((lines[0]?.fills as Array<Record<string, unknown>>).map((f) => [f.result, f.net])).toEqual([
+      ['void', '0'],
+      ['void', '0'],
+    ]);
+    await r.pass({ H: 1001n });
+    expect(r.inputs.map((i) => i.settling)).toEqual([[], []]);
+    expect(gameEnded()).toHaveLength(1);
+  });
+
+  it('after a restart, a game kept as settled is not written again', async () => {
+    const { r, gameEnded } = endedRig();
+    await r.pass({ offList: [{ gameId: ENDED_GAME, status: VOIDED }] });
+    r.memory = freshMemory();
+    r.memory.start.inventory = 'done';
+    await r.pass({ H: 1001n });
+    await r.pass({ H: 1002n });
+    expect(gameEnded()).toHaveLength(1);
+    expect(r.inputs.map((i) => i.settling)).toEqual([[], [], []]);
   });
 });

@@ -10,7 +10,8 @@ import type { BettingSet, BlockRef, Cut, LineKey } from '../chain/index.js';
 import type { BookQuote, CourierCode, GameBookAnswer, MarketBookAnswer, OrderRecord, PostAnswer, RecordAnswer, SidePage, StatusAnswer, StopAnswer } from '../courier/index.js';
 import type { Instant, OddsAnswer } from '../feed/index.js';
 import { OPERATION_FORMAT, type OperationRead } from '../hold/journal.js';
-import { cancelAllInput, type HandStepFacts } from '../hold/release.js';
+import { cancelAllInput } from '../hand/build.js';
+import type { HandStepFacts } from '../hold/release.js';
 import { EventWriter, type EventKind } from '../records/index.js';
 import { parseSettings } from '../settings/index.js';
 import type { MakerState, StoredReservation } from '../state/v3/index.js';
@@ -245,6 +246,7 @@ class Rig {
         feedUrl: 'https://made-up-feed.invalid/',
         account: ACCOUNT,
         keystorePath: 'made-up/keystore.json',
+        stateDir: folder,
         chainId: CHAIN_ID,
         reportCommand: [process.execPath, '-e', "require('fs').appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + '\\n')", this.reportFile],
       });

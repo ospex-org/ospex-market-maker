@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { BettingSet, BlockRef, HandStepAnswer, StepReceipt, StepTransaction } from '../chain/index.js';
 import { OPERATION_FORMAT, type OperationRead } from './journal.js';
-import { cancelAllInput, judgeHold, type Finality, type HandStepFacts, type HoldCut } from './release.js';
+import { cancelAllInput } from '../hand/build.js';
+import { judgeHold, type Finality, type HandStepFacts, type HoldCut } from './release.js';
 
 const addr = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40, '0')}`);
 const hashOf = (n: bigint): Hex => `0x${n.toString(16).padStart(64, '0')}`;

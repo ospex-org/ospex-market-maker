@@ -295,7 +295,7 @@ export async function runRun(opts: RunOpts, deps: RunDeps = {}): Promise<void> {
  * `DEL` (erase one char), and discards other control bytes. Restores cooked mode
  * and pauses stdin in every exit path so the parent process can exit cleanly.
  */
-function defaultPromptPassphrase(): Promise<string> {
+export function defaultPromptPassphrase(): Promise<string> {
   const stdin = process.stdin;
   const stdout = process.stdout;
   if (!stdin.isTTY) {

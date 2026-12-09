@@ -1,10 +1,8 @@
-import { encodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
+import { getAddress, type Address, type Hex } from 'viem';
 
 import type { BettingSet, BlockRef, HandStepAnswer, StepTransaction } from '../chain/index.js';
+import { cancelAllInput } from '../hand/build.js';
 import type { OperationRead } from './journal.js';
-
-/** The one call a hold's operation makes: `cancelAll` of the held account, to the matching contract. */
-export const CANCEL_ALL_ABI = parseAbi(['function cancelAll(address account)']);
 
 /** The command that ends a hold, as the reports name it. */
 export const HAND_STEP = 'ospex-mm v3 cancel-held';
@@ -40,11 +38,6 @@ export type HoldBranch = 'noOperation' | 'notResolved' | 'runAgain' | 'reconcile
 export type HoldVerdict =
   | { kind: 'released'; n: number; txHash: Hex; block: { number: bigint; hash: Hex }; versionSet: bigint }
   | { kind: 'held'; branch: HoldBranch; n: number | null; reason: string };
-
-/** The exact input of `cancelAll(account)`. */
-export function cancelAllInput(account: Address): Hex {
-  return encodeFunctionData({ abi: CANCEL_ALL_ABI, functionName: 'cancelAll', args: [getAddress(account)] });
-}
 
 /** Why a transaction is not this operation's call, or null where it is: its hash, its sender, its target and its input. */
 export function transactionUnbound(tx: StepTransaction, txHash: Hex, set: BettingSet, account: Address): string | null {

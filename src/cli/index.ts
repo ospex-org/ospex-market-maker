@@ -27,6 +27,9 @@
  *     "no" answer from `doctor`'s dry-run-shadow readiness or `quote`'s `canQuote`,
  *     an unavailable `run` mode).
  *
+ * `v3` groups the v3 maker's commands, `v3 run`, `v3 status`, `v3 summary --month` and `v3 cancel-held`, in
+ * `./v3/`; v2's commands keep the top level beside them.
+ *
  * The per-command logic lives in `./doctor.ts` / `./quote.ts` / `./candidates.ts`
  * / `./run.ts` / `./summary.ts` as functions returning typed reports (or, for
  * `run`, just running the loop); this module is the thin commander wrapper —
@@ -44,6 +47,7 @@ import { quoteExitCode, renderQuoteReportJson, renderQuoteReportText, runQuote }
 import { RunRefused, runRun } from './run.js';
 import { renderStatusReportJson, renderStatusReportText, runStatus, statusExitCode } from './status.js';
 import { renderSummaryReportJson, renderSummaryReportText, runSummary, summaryExitCode, type RunSummary } from './summary.js';
+import { v3Commands } from './v3/index.js';
 
 const DEFAULT_CONFIG_PATH = './ospex-mm.yaml';
 
@@ -246,6 +250,8 @@ program
     else renderStatusReportText(report, stdout);
     process.exit(statusExitCode(report));
   });
+
+program.addCommand(v3Commands());
 
 program.parseAsync(process.argv).catch((e: unknown) => {
   process.stderr.write(`ospex-mm: ${(e as Error).message}\n`);

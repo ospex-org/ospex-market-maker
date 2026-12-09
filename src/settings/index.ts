@@ -155,6 +155,8 @@ export interface Settings {
   feedUrl: Url;
   account: Address;
   keystorePath: string;
+  /** The state folder: the maker's state, its lock, its events and the hold's operation journal. */
+  stateDir: string;
 }
 
 /** The public example's signpost on Polygon. */
@@ -180,6 +182,7 @@ const ROOT_KEYS = [
   'feedUrl',
   'account',
   'keystorePath',
+  'stateDir',
 ] as const;
 const SIGNPOST_KEYS = ['address', 'entry', 'acceptBuilding', 'addresses'] as const;
 
@@ -362,6 +365,7 @@ export function parseSettings(raw: unknown, env: EnvLike = {}): Settings {
     feedUrl: required(root.feedUrl, 'feedUrl', (v) => url(v, 'feedUrl')),
     account: required(root.account, 'account', (v) => address(v, 'account')),
     keystorePath: required(root.keystorePath, 'keystorePath', (v) => nonEmpty(v, 'keystorePath')),
+    stateDir: required(root.stateDir, 'stateDir', (v) => nonEmpty(v, 'stateDir')),
   };
 }
 

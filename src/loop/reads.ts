@@ -83,6 +83,21 @@ function markRef(mark: BlockMark): BlockRef {
   return { number: mark.number, hash: mark.hash, parentHash: mark.hash, timestamp: 0n };
 }
 
+/** H and F, and H walked onto F's chain: the final tip, and every header the walk verified. */
+export type JoinedHeads = { kind: 'joined'; H: BlockRef; F: BlockRef; finalTip: BlockRef; known: BlockRef[] } | { kind: 'incomplete'; detail: string };
+
+/** Reads H and F and walks H onto F's chain; incomplete with no finalized block, or with H not on F's chain. */
+export async function readJoinedHeads(node: ChainNode): Promise<JoinedHeads> {
+  const heads = await readHeads(node);
+  if (heads.kind === 'incomplete') return heads;
+  const { H, F } = heads;
+  if (F === null) return { kind: 'incomplete', detail: 'the node gave no finalized block' };
+  const joined = await walk(node, H, F);
+  if (joined.kind === 'incomplete') return joined;
+  if (joined.kind === 'apart') return { kind: 'incomplete', detail: `H ${H.number} (${H.hash}) is not on F's chain: at ${joined.at} the walk found ${joined.found.hash}` };
+  return { kind: 'joined', H, F, finalTip: joined.finalTip, known: joined.headers };
+}
+
 /**
  * Where a receipt's block stands against F's chain: above the final tip, or walked from the final tip down to its
  * number and found there by its hash, or not.
@@ -92,6 +107,13 @@ async function finalityOf(node: ChainNode, block: BlockRef, finalTip: BlockRef, 
   const w = await walk(node, finalTip, block, known);
   if (w.kind === 'incomplete') return { kind: 'unread', detail: w.detail };
   return w.kind === 'joined' ? { kind: 'final' } : { kind: 'offChain' };
+}
+
+/** The hold's recorded transaction read by its hash, and its block, where it has one, judged against F's chain. */
+export async function readHandFacts(node: ChainNode, set: BettingSet, account: Address, txHash: Hex, finalTip: BlockRef, known: readonly BlockRef[]): Promise<HandStepFacts> {
+  const answer = await readHandStep(node, set, account, txHash);
+  const finality = answer.kind === 'step' || answer.kind === 'failed' || answer.kind === 'noVersionLog' ? await finalityOf(node, answer.block, finalTip, known) : null;
+  return { txHash, answer, finality };
 }
 
 /**
@@ -106,14 +128,9 @@ async function finalityOf(node: ChainNode, block: BlockRef, finalTip: BlockRef, 
 export async function readPhase(input: ReadInput, clients: ReadClients): Promise<ReadOutcome> {
   const { node, feed } = clients;
   const { set, account } = input;
-  const heads = await readHeads(node);
-  if (heads.kind === 'incomplete') return heads;
-  const { H, F } = heads;
-  if (F === null) return { kind: 'incomplete', detail: 'the node gave no finalized block' };
-  const joined = await walk(node, H, F);
+  const joined = await readJoinedHeads(node);
   if (joined.kind === 'incomplete') return joined;
-  if (joined.kind === 'apart') return { kind: 'incomplete', detail: `H ${H.number} (${H.hash}) is not on F's chain: at ${joined.at} the walk found ${joined.found.hash}` };
-  const known = joined.headers;
+  const { H, F, known } = joined;
   const seen = input.finalSeen;
   if (seen !== null) {
     const there = [...known, F].find((b) => b.number === seen.number);
@@ -177,12 +194,7 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
     blocks.push({ ...mark, onChain: w.kind === 'joined' });
   }
 
-  let handStep: HandStepFacts | null = null;
-  if (input.holdTx !== null) {
-    const answer = await readHandStep(node, set, account, input.holdTx);
-    const finality = answer.kind === 'step' || answer.kind === 'failed' || answer.kind === 'noVersionLog' ? await finalityOf(node, answer.block, joined.finalTip, known) : null;
-    handStep = { txHash: input.holdTx, answer, finality };
-  }
+  const handStep = input.holdTx === null ? null : await readHandFacts(node, set, account, input.holdTx, joined.finalTip, known);
 
   return {
     kind: 'read',

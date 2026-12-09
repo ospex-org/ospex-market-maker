@@ -20,6 +20,7 @@ function minimal(extra: Record<string, unknown> = {}): Record<string, unknown> {
     feedUrl: MADE_UP_FEED,
     account: ACCOUNT,
     keystorePath: 'made-up/keystore.json',
+    stateDir: 'made-up/state',
     ...extra,
   };
 }
@@ -120,7 +121,7 @@ describe('parseSettings: every unknown key is refused', () => {
 });
 
 describe('parseSettings: the places are required', () => {
-  for (const key of ['nodeUrl', 'courierUrl', 'feedUrl', 'account', 'keystorePath', 'signpost']) {
+  for (const key of ['nodeUrl', 'courierUrl', 'feedUrl', 'account', 'keystorePath', 'stateDir', 'signpost']) {
     it(`without ${key}: refused, naming it`, () => {
       const raw = minimal();
       delete raw[key];
@@ -324,6 +325,7 @@ describe('loadSettings', () => {
         `feedUrl: ${MADE_UP_FEED}`,
         `account: "${ACCOUNT}"`,
         'keystorePath: made-up/keystore.json',
+        'stateDir: made-up/state',
         '',
       ].join('\n'),
     );

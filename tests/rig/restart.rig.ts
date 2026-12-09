@@ -22,6 +22,10 @@ const FLOOR_AHEAD = 3_600n;
 /** The tick of the test's own orders on each line, crossed at its CROSSING tick. */
 const FLOOR_TICK = 204;
 const SPREAD_LINE = -35;
+/** What a cent of the taker's fills of a quote at 204: 96 lots of 100. */
+const A_CENT_AT_204 = 9_600n;
+/** The headers of the test's own replay of a delayed post: JSON, from an address in the range kept for benchmarking. */
+const LATE_HEADERS = { 'content-type': 'application/json', 'x-forwarded-for': '198.18.0.77' };
 const HOUR = 3_600n;
 
 let mr: MakerRig;
@@ -259,5 +263,59 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     expect(await mr.crossSigned({ ...onSpread, nonce: numbered(T) }, { oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT })).toMatchObject({ filled: true });
     const onMoneyline = { ...onSpread, scorer: moneyline, lineTicks: 0, nonce: numbered(T - 1n) };
     expect(await mr.crossSigned(onMoneyline, { oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT })).toMatchObject({ filled: true });
+  });
+});
+
+describe('a post delayed past a lost disk, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_late');
+    maker = await openReleased(mr, { life: 'start' });
+  });
+
+  it('the lost instance, in the start-only mode, signs q1 and its posts never reach the courier; the records deleted, the restart in the default mode holds and signs nothing; q1 then arrives and is listed alone, and a Cross fills it alone; the hand step, final, skips q1 as cancelled, and the maker posts at the new version', async () => {
+    await maker.pass();
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const from = mr.courier.seen.length;
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    await maker.pass();
+    const late = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/orders' && s.taken === 'block' ? [mr.courier.bodies[i]] : []));
+    expect(late).toHaveLength(2);
+    expect(await ownQuotes([game])).toEqual([]);
+    for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+    maker = await mr.restart(maker, { life: 'ten-minutes' });
+    await maker.pass();
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+    const admitted: string[] = [];
+    for (const body of late) {
+      const res = await fetch(`${mr.courier.url}/v1/orders`, { method: 'POST', headers: LATE_HEADERS, body: JSON.stringify(body) });
+      expect(res.status).toBe(201);
+      admitted.push(String(((await res.json()) as { orderHash?: unknown }).orderHash).toLowerCase());
+    }
+    await maker.pass();
+    const listed = await ownQuotes([game]);
+    console.log(`# after q1 arrived: ${JSON.stringify(listed.map((q) => [q.positionType, q.oddsTick, q.remaining]))}`);
+    expect(listed.map((q) => q.orderHash.toLowerCase()).sort()).toEqual([...admitted].sort());
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    const q1 = listed.find((q) => q.positionType === 0) as QuoteOnBook;
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    expect((await mr.position(game.gameId, mr.rig.addresses.spread, SPREAD_LINE, 0)).risk).toBe(A_CENT_AT_204);
+    expect((await mr.position(game.gameId, mr.rig.addresses.spread, SPREAD_LINE, 1)).risk).toBe(0n);
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'resumed')).toHaveLength(1);
+    const skipped = await probe(q1, (await mr.rig.time()) + 1n);
+    expect(skipped.filled).toBe(false);
+    expect((skipped as { reason: string }).reason).toMatch(/NothingFilled/);
+    const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 's_version', [mr.account]);
+    const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+    expect(signed.length).toBeGreaterThan(0);
+    for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
   });
 });

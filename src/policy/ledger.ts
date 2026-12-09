@@ -1,6 +1,6 @@
 import { getAddress, type Hex } from 'viem';
 
-import type { LineKey } from '../chain/index.js';
+import type { Fill, LineKey, LineState, LogPlace } from '../chain/index.js';
 import { RISK_LOT_WEI6 } from '../pricing/constants.js';
 import type { SideIndex } from './price.js';
 
@@ -147,4 +147,86 @@ export function outstandingByLine(reservations: readonly Reservation[]): Map<str
     out.set(id, sides);
   }
   return out;
+}
+
+/** A fill the maker read from its logs, and whether the chain still holds the block it was read in. */
+export interface FillSeen {
+  fill: Fill;
+  canonical: boolean;
+}
+
+/** A fill's identity: the hash of the block that held it, its transaction, and its place in that block. */
+export function fillIdentity(place: LogPlace): string {
+  return `${place.blockHash.toLowerCase()}:${place.transactionHash.toLowerCase()}:${place.logIndex}`;
+}
+
+/**
+ * The fills seen, with a read's fills added. An identity already held is not added again, however often a read
+ * returns it; one held as noncanonical and read again is canonical again. Nothing is removed.
+ */
+export function addFills(seen: readonly FillSeen[], read: readonly Fill[]): FillSeen[] {
+  const byIdentity = new Map(seen.map((s) => [fillIdentity(s.fill), s]));
+  for (const fill of read) {
+    const id = fillIdentity(fill);
+    const held = byIdentity.get(id);
+    byIdentity.set(id, held === undefined ? { fill, canonical: true } : { ...held, canonical: true });
+  }
+  return [...byIdentity.values()];
+}
+
+/**
+ * The fills seen after the chain dropped blocks: every fill above the common cut, in a block the chain no longer holds
+ * by its number and hash, is marked noncanonical and kept. A fill at or under the common cut is left as it was.
+ */
+export function markDropped(seen: readonly FillSeen[], commonCut: bigint, holds: (blockNumber: bigint, blockHash: Hex) => boolean): FillSeen[] {
+  return seen.map((s) => (s.fill.blockNumber > commonCut && !holds(s.fill.blockNumber, s.fill.blockHash) ? { ...s, canonical: false } : s));
+}
+
+/** Each signature's filled stake, by its hash in lower case, from the canonical fills alone. */
+export function filledByHash(seen: readonly FillSeen[]): Map<string, bigint> {
+  const out = new Map<string, bigint>();
+  for (const s of seen) {
+    if (!s.canonical) continue;
+    const hash = s.fill.orderHash.toLowerCase();
+    out.set(hash, (out.get(hash) ?? 0n) + s.fill.makerRisk);
+  }
+  return out;
+}
+
+/** The reservations with each one's filled stake rebuilt from the canonical fills. */
+export function refilled(reservations: readonly Reservation[], seen: readonly FillSeen[]): Reservation[] {
+  const filled = filledByHash(seen);
+  return reservations.map((r) => ({ ...r, filled: filled.get(r.orderHash.toLowerCase()) ?? 0n }));
+}
+
+/** The line a fill is on. */
+export function lineOfFill(fill: Fill): LineKey {
+  return { gameId: fill.gameId, scorer: fill.scorer, lineTicks: fill.lineTicks };
+}
+
+/**
+ * The profit of one side's canonical fills on one line in blocks above the final tip: profit the positions at H count
+ * and the ledger does not credit. A fill whose side is neither 0 nor 1 credits no profit to either side.
+ */
+export function notFinalProfitOf(seen: readonly FillSeen[], line: LineKey, side: SideIndex, finalTipNumber: bigint): bigint {
+  const id = lineId(line);
+  return seen
+    .filter((s) => s.canonical && s.fill.blockNumber > finalTipNumber && s.fill.makerPositionType === side && lineId(lineOfFill(s.fill)) === id)
+    .reduce((sum, s) => sum + s.fill.takerRisk, 0n);
+}
+
+/**
+ * One line's book at a pass: risk, profit and the amount held from the positions read at H, the profit of fills above
+ * the final tip, and the remainders of the reservations still counted at this pass.
+ */
+export function lineBookAt(state: LineState, seen: readonly FillSeen[], finalTipNumber: bigint, counted: readonly Reservation[]): LineBook {
+  const [p0, p1] = state.positions;
+  return {
+    line: state.line,
+    risk: [p0.risk, p1.risk],
+    profit: [p0.profit, p1.profit],
+    notFinalProfit: [notFinalProfitOf(seen, state.line, 0, finalTipNumber), notFinalProfitOf(seen, state.line, 1, finalTipNumber)],
+    outstanding: outstandingByLine(counted).get(lineId(state.line)) ?? [0n, 0n],
+    held: state.held,
+  };
 }

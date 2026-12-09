@@ -1,16 +1,22 @@
 import type { Address, Hex } from 'viem';
 import { describe, expect, it } from 'vitest';
 
-import type { LineKey } from '../chain/index.js';
+import type { Fill, LineKey, LineState } from '../chain/index.js';
 import {
+  addFills,
   distinctByHash,
   exposure,
+  filledByHash,
   isLineDone,
   isReleased,
   keepsBound,
+  lineBookAt,
   lotFloor,
+  markDropped,
   minimumFillFor,
+  notFinalProfitOf,
   outstandingByLine,
+  refilled,
   remaining,
   sideRoom,
   withCandidate,
@@ -46,6 +52,52 @@ function reservation(n: number, change: Partial<Reservation>): Reservation {
     courierBlockAfterStop: null,
     handOffFinal: false,
     ...change,
+  };
+}
+
+/** Made-up accounts: the maker, and the bettor who takes its quote. */
+const MAKER: Address = '0x6666666666666666666666666666666666666666';
+const BETTOR: Address = '0x7777777777777777777777777777777777777777';
+
+/** The final tip in the drop examples, and the common cut once the block above it is dropped. */
+const FINAL = 1_000n;
+
+/** A cent of the Celtics quote (side 1) at 204: 9,600 of the maker's risk against 9,984 of the bettor's. */
+function celticsCent(blockNumber: bigint, blockSalt: number, change: Partial<Fill> = {}): Fill {
+  return {
+    blockNumber,
+    blockHash: hashOf(blockSalt),
+    transactionHash: hashOf(0xc0ffee),
+    logIndex: 3,
+    orderHash: hashOf(2),
+    maker: MAKER,
+    taker: BETTOR,
+    gameId: 104n,
+    marketId: 7n,
+    scorer: SPREAD,
+    lineTicks: -40,
+    makerPositionType: 1,
+    oddsTick: 204,
+    makerRisk: 9_600n,
+    takerRisk: 9_984n,
+    orderRiskAmount: DIME,
+    nonce: 0n,
+    expiry: 1_796_176_559n,
+    orderMinFill: 0n,
+    ...change,
+  };
+}
+
+/** The line as the cut reads it at H: a position for each side, and the amount held. */
+function lineState(risk: readonly [bigint, bigint], profit: readonly [bigint, bigint], held = 0n): LineState {
+  return {
+    line: BUCKS_SPREAD,
+    marketId: 7n,
+    held,
+    positions: [
+      { risk: risk[0], profit: profit[0], side: 0, claimed: false },
+      { risk: risk[1], profit: profit[1], side: 1, claimed: false },
+    ],
   };
 }
 
@@ -172,5 +224,76 @@ describe('reservations: counted until released, each once by its hash', () => {
     const rs = [reservation(0, { orderHash: lower }), reservation(0, { orderHash: upper }), reservation(7, {})];
     expect(distinctByHash(rs).map((r) => r.orderHash)).toEqual([lower, hashOf(7)]);
     expect(outstandingByLine(rs).get(`104:${SPREAD}:-40`)).toEqual([200_000n, 0n]);
+  });
+});
+
+describe('the fills seen: a block the chain drops is marked, never erased', () => {
+  const atH = lineState([DIME, 9_600n], [104_000n, 9_984n]);
+  const celticsQuote = [reservation(2, { side: 1 })];
+
+  it('a cent of the Celtics in a block above the final tip pays nothing into the Bucks room; once that block is final, 9,900', () => {
+    const seen = addFills([], [celticsCent(FINAL + 1n, 0xb1)]);
+    const notFinal = lineBookAt(atH, seen, FINAL, refilled(celticsQuote, seen));
+    expect(notFinal.notFinalProfit).toEqual([0n, 9_984n]);
+    expect(notFinal.outstanding).toEqual([0n, 90_400n]);
+    expect(sideRoom(notFinal, 0, DIME, DIME)).toBe(0n);
+    const final = lineBookAt(atH, seen, FINAL + 1n, refilled(celticsQuote, seen));
+    expect(sideRoom(final, 0, DIME, DIME)).toBe(9_900n);
+  });
+
+  it('the block dropped: its fill is kept, marked noncanonical; r and p come from the new cut, and the Celtics quote is whole again', () => {
+    const seen = markDropped(addFills([], [celticsCent(FINAL + 1n, 0xb1)]), FINAL, () => false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.canonical).toBe(false);
+    const after = lineBookAt(lineState([DIME, 0n], [104_000n, 0n]), seen, FINAL, refilled(celticsQuote, seen));
+    expect(after.notFinalProfit).toEqual([0n, 0n]);
+    expect(after.outstanding).toEqual([0n, DIME]);
+    expect(sideRoom(after, 0, DIME, DIME)).toBe(0n);
+  });
+
+  it('a read that returns the same fill again adds nothing: one fill, counted once', () => {
+    const once = addFills([], [celticsCent(FINAL + 1n, 0xb1)]);
+    const twice = addFills(once, [celticsCent(FINAL + 1n, 0xb1)]);
+    expect(twice).toHaveLength(1);
+    expect(filledByHash(twice).get(hashOf(2))).toBe(9_600n);
+  });
+
+  it('the same transaction included again in another block: the dropped one stays noncanonical, the new one counts, once', () => {
+    const dropped = markDropped(addFills([], [celticsCent(FINAL + 1n, 0xb1)]), FINAL, () => false);
+    const again = addFills(dropped, [celticsCent(FINAL + 2n, 0xb2, { logIndex: 0 })]);
+    expect(again.map((s) => s.canonical)).toEqual([false, true]);
+    expect(filledByHash(again).get(hashOf(2))).toBe(9_600n);
+  });
+
+  it('a dropped block the chain takes back: its fill, read again by its identity, is canonical again', () => {
+    const dropped = markDropped(addFills([], [celticsCent(FINAL + 1n, 0xb1)]), FINAL, () => false);
+    const back = addFills(dropped, [celticsCent(FINAL + 1n, 0xb1)]);
+    expect(back).toEqual([{ fill: celticsCent(FINAL + 1n, 0xb1), canonical: true }]);
+  });
+
+  it('only a fill above the common cut, in a block the chain no longer holds, is marked', () => {
+    const seen = addFills([], [celticsCent(FINAL, 0xa0), celticsCent(FINAL + 1n, 0xb1, { logIndex: 4 }), celticsCent(FINAL + 1n, 0xb1, { logIndex: 5 })]);
+    const dropsOne = (n: bigint, h: Hex): boolean => !(n === FINAL + 1n && h === hashOf(0xb1));
+    expect(markDropped(seen, FINAL, dropsOne).map((s) => s.canonical)).toEqual([true, false, false]);
+    expect(markDropped(seen, FINAL, () => true).map((s) => s.canonical)).toEqual([true, true, true]);
+    expect(markDropped(seen, FINAL + 1n, () => false).map((s) => s.canonical)).toEqual([true, true, true]);
+  });
+
+  it('profit above the final tip: a fill at the tip is final, one a block above is not; another line, the other side or a dropped fill adds nothing', () => {
+    const seen = addFills([], [
+      celticsCent(FINAL, 0xa0),
+      celticsCent(FINAL + 1n, 0xb1),
+      celticsCent(FINAL + 1n, 0xb1, { logIndex: 4, lineTicks: -35 }),
+      celticsCent(FINAL + 1n, 0xb1, { logIndex: 5, makerPositionType: 0 }),
+    ]);
+    expect(notFinalProfitOf(seen, BUCKS_SPREAD, 1, FINAL)).toBe(9_984n);
+    expect(notFinalProfitOf(seen, BUCKS_SPREAD, 0, FINAL)).toBe(9_984n);
+    expect(notFinalProfitOf(markDropped(seen, FINAL, () => false), BUCKS_SPREAD, 1, FINAL)).toBe(0n);
+  });
+
+  it('a signature’s filled stake is rebuilt from its canonical fills alone', () => {
+    const seen = markDropped(addFills([], [celticsCent(FINAL, 0xa0), celticsCent(FINAL + 1n, 0xb1, { logIndex: 4 })]), FINAL, () => false);
+    expect(refilled(celticsQuote, seen).map((r) => r.filled)).toEqual([9_600n]);
+    expect(refilled([reservation(9, {})], seen).map((r) => r.filled)).toEqual([0n]);
   });
 });

@@ -130,7 +130,7 @@ export class EventWriter {
 }
 
 /** The short lines the maker prints to stdout for the service's journal, by name. */
-export const LIFECYCLE_LINES = ['started', 'stops at start', 'posted', 'not working', 'cap held', 'held: records lost'] as const;
+export const LIFECYCLE_LINES = ['started', 'start refused', 'stops at start', 'posted', 'not working', 'cap held', 'held: records lost', 'resumed'] as const;
 export type LifecycleLine = (typeof LIFECYCLE_LINES)[number];
 
 /** Prints one lifecycle line: its name, then its detail on the same line, with any line break in the detail made a space. */

@@ -3,6 +3,8 @@ import { getAddress, type Address, type Hex } from 'viem';
 
 import { GAME_STATUS, type BettingSet, type GameIdentity, type LineKey } from '../chain/index.js';
 import { orderToWire, type CourierClient, type HandOff, type OrderRecord, type PostAnswer, type StopResult } from '../courier/index.js';
+import type { OperationRead } from '../hold/journal.js';
+import { HAND_STEP, judgeHold } from '../hold/release.js';
 import { budgetOf, capMessage, consumedSinceTrip, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
 import { filledByHash, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
 import { checkMoney } from '../policy/money.js';
@@ -14,12 +16,13 @@ import { recordDropped, recordFills, type MakerState, type StoredReservation, ty
 import type { PhaseOutcome } from './budget.js';
 import { asReservation, bookOf, decide, isOnMarket, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type StopReason, type Want, type WantKind } from './decide.js';
 import { runReport, type Episodes } from './episodes.js';
+import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
 import { distinctLines, priceGame } from './markets.js';
 import type { BlockMark, ReadInput, ReadResult } from './reads.js';
 
-/** The courier as the pass uses it: post, stop, a record by hash, a game's page, and the status. */
-export type CourierPort = Pick<CourierClient, 'post' | 'stop' | 'record' | 'bookGame' | 'status'>;
+/** The courier as the pass uses it: post, stop, a record by hash, a game's and a market's pages, and the status. */
+export type CourierPort = Pick<CourierClient, 'post' | 'stop' | 'record' | 'bookGame' | 'bookMarket' | 'status'>;
 
 /** What a pass needs from outside: the settings and set, the typed-data signer, the courier, the read phase, the records. */
 export interface PassDeps {
@@ -32,6 +35,8 @@ export interface PassDeps {
   writer: EventWriter;
   episodes: Episodes;
   save: (state: MakerState) => void;
+  /** The operation journal's current operation for a hold: read, never written, by the maker. */
+  journal: (holdId: string) => OperationRead;
   /** The fill identities the event log holds. */
   logged: Set<string>;
   now: () => Date;
@@ -43,6 +48,15 @@ export interface PassDeps {
 export interface PriceSeen {
   price: MarketPrice;
   readAtMs: number;
+}
+
+/** The start's stops: whether the book's inventory is read, and the hashes the start stops that still have no answer. */
+export interface StartStops {
+  inventory: 'pending' | 'done';
+  /** Every hash the start stops, by lowercase hash, until its stop has a known answer. */
+  open: Set<string>;
+  /** Hashes the book lists for the account that the state does not hold, by lowercase hash. */
+  unknown: Map<string, Hex>;
 }
 
 /** What the loop keeps between passes in memory: never a reason to sign, only to wait, to order or to skip a repeat. */
@@ -73,6 +87,8 @@ export interface LoopMemory {
   stopRefused: Set<string>;
   /** The lines recorded done. */
   doneLines: Set<string>;
+  /** The start's stops, made at each process's first complete pass: nothing is signed until each is answered. */
+  start: StartStops;
 }
 
 export function freshMemory(): LoopMemory {
@@ -91,6 +107,7 @@ export function freshMemory(): LoopMemory {
     signatures: new Map(),
     stopRefused: new Set(),
     doneLines: new Set(),
+    start: { inventory: 'pending', open: new Set(), unknown: new Map() },
   };
 }
 
@@ -213,12 +230,15 @@ class PassWork {
   #blockAfterAnswers: bigint | null = null;
   /** Whether a stop this pass, of a quote to be replaced, was answered. */
   #replacedAnswered = false;
+  /** The hold's current operation, read once from the journal for this pass; null where there is no hold. */
+  readonly #operation: OperationRead | null;
 
   constructor(state: MakerState, memory: LoopMemory, deps: PassDeps) {
     this.state = state;
     this.res = [...state.reservations];
     this.#memory = memory;
     this.#deps = deps;
+    this.#operation = state.hold === null ? null : deps.journal(state.hold.id);
   }
 
   /** The read phase's input, from the state and the loop's memory. */
@@ -240,11 +260,14 @@ class PassWork {
       identities: [...this.#memory.identities.values()],
       published,
       marginBps: this.#deps.settings.marginBps,
+      holdTx: this.#operation?.kind === 'recorded' ? this.#operation.txHash : null,
     };
   }
 
   /** An incomplete pass: the stops still unanswered are sent again, and nothing is signed. */
   async incomplete(detail: string): Promise<{ state: MakerState; report: PassReport }> {
+    const hold = this.state.hold;
+    if (hold !== null) this.#deps.episodes.recordsHeld(hold.id, hold.lastRead ?? 'nothing read yet');
     const stopped = await this.sendStops([]);
     await this.blockAfterStops();
     return { state: this.state, report: { kind: 'incomplete', detail, waitFor: null, stopped, signed: 0, posted: 0 } };
@@ -260,6 +283,8 @@ class PassWork {
     for (const [hash, expiry] of m.spent) if (expiry <= r.H.timestamp) m.spent.delete(hash);
     this.#recordFills(r);
     await this.#reconcile(r);
+    const startStops = await this.#startInventory(r);
+    this.#hold(r);
     const chosen = this.#tieAndPrice(r);
     const trip = this.#cap(r);
     const decision = decide(
@@ -280,7 +305,8 @@ class PassWork {
       this.#counted(),
     );
     for (const line of decision.done) this.#lineDone(line);
-    const stopped = await this.sendStops(decision.stops);
+    const starting = new Set(startStops.map((s) => lower(s.hash)));
+    const stopped = await this.sendStops([...decision.stops.filter((s) => !starting.has(lower(s.hash))), ...startStops]);
     const signed = await this.#signAll(r, decision.wants, trip);
     const posted = await this.#postAll(r, signed);
     const block = await this.blockAfterStops();
@@ -366,6 +392,74 @@ class PassWork {
       this.#memory.spent.set(lower(s.orderHash), s.expiry);
       this.#blockAfterAnswers = null;
     }
+  }
+
+  /**
+   * At a process's first complete pass: the book's inventory for every open game and every game the state holds. Each
+   * quote the state holds live, or the book lists, is stopped; each listed hash the state does not hold is kept apart and
+   * stopped with them. Each of those, and each quote already stopping, must have a known answer before anything is
+   * signed. An inventory not read whole is tried again at the next complete pass. Returns the state's quotes to stop.
+   */
+  async #startInventory(r: ReadResult): Promise<Array<{ hash: Hex; reason: StopReason }>> {
+    const m = this.#memory;
+    if (m.start.inventory === 'done') return [];
+    const { courier, settings, writer, out } = this.#deps;
+    const games = [...new Set([...r.cut.openGames.map((g) => g.gameId), ...this.res.map((s) => s.gameId)])];
+    const inventory = await readInventory(courier, games, settings.account);
+    if (inventory.block > m.watermark) m.watermark = inventory.block;
+    if (inventory.kind === 'incomplete') {
+      writer.write('startStops', { state: 'incomplete', detail: inventory.detail, pages: inventory.pages });
+      return [];
+    }
+    m.start.inventory = 'done';
+    const listed = new Set(inventory.quotes.map((q) => lower(q.hash)));
+    const held = new Set(this.res.map((s) => lower(s.orderHash)));
+    for (const q of inventory.quotes) if (!held.has(lower(q.hash))) m.start.unknown.set(lower(q.hash), q.hash);
+    const own = this.res.filter((s) => s.state === 'live' || listed.has(lower(s.orderHash)));
+    const stopping = this.res.filter((s) => s.state === 'stopping');
+    for (const s of [...own, ...stopping]) m.start.open.add(lower(s.orderHash));
+    for (const k of m.start.unknown.keys()) m.start.open.add(k);
+    writer.write('startStops', { state: 'read', listed: inventory.quotes.length, fromRecords: own.length + stopping.length, unknown: m.start.unknown.size, pages: inventory.pages, block: inventory.block.toString() });
+    printLifecycle('stops at start', `${m.start.open.size} quotes to stop, from ${inventory.pages} book pages`, out);
+    return own.map((s) => ({ hash: s.orderHash, reason: 'start' as const }));
+  }
+
+  /** Whether the start's stops are done: the inventory read whole, and every start stop answered. */
+  #startDone(): boolean {
+    return this.#memory.start.inventory === 'done' && this.#memory.start.open.size === 0;
+  }
+
+  /**
+   * The hold after lost records, judged at this cut from its current operation. It is written when it begins, with the
+   * version at its first coherent final cut and the one hand step. Each new reading of its operation is written once,
+   * and reported once where the step may run again or reconciliation is required; the hold is reported daily while it
+   * lasts. Only the whole joined proof ends it: the verified cancel recorded, the hold cleared and saved, and resumed
+   * reported once, all before any signature.
+   */
+  #hold(r: ReadResult): void {
+    const hold = this.state.hold;
+    if (hold === null) return;
+    const { set, settings, writer, episodes } = this.#deps;
+    if (hold.lastRead === null) writer.write('recordsLost', { holdId: hold.id, version: r.cut.versionAtFinalTip.toString(), finalTip: blockText(r.finalTip), step: HAND_STEP });
+    const cut = { H: r.H, finalTip: r.finalTip, versionAtH: r.cut.versionAtH, versionAtFinalTip: r.cut.versionAtFinalTip };
+    const verdict = judgeHold(hold.id, this.#operation ?? { kind: 'none' }, r.handStep, cut, set, settings.account);
+    if (verdict.kind === 'released') {
+      writer.write('holdOperationEnded', { holdId: hold.id, n: verdict.n, txHash: verdict.txHash, block: blockText(verdict.block), versionSet: verdict.versionSet.toString(), H: blockText(r.H), finalTip: blockText(r.finalTip) });
+      this.state = { ...this.state, hold: null };
+      this.#save();
+      writer.write('resumed', { holdId: hold.id, txHash: verdict.txHash, block: blockText(verdict.block) });
+      episodes.recordsReleased(hold.id, `hold ${hold.id} ended by ${verdict.txHash} in block ${verdict.block.number}`);
+      return;
+    }
+    const reading = `${verdict.branch}: ${verdict.reason}`;
+    if (reading !== hold.lastRead) {
+      writer.write('holdOperationRead', { holdId: hold.id, n: verdict.n, branch: verdict.branch, reason: verdict.reason });
+      this.state = { ...this.state, hold: { ...hold, lastRead: reading } };
+      this.#save();
+      if (verdict.branch === 'runAgain') runReport(settings.reportCommand, 'held', `hold ${hold.id}: ${verdict.reason}; run the step again`, writer);
+      if (verdict.branch === 'reconcile') runReport(settings.reportCommand, 'held', `hold ${hold.id}: ${verdict.reason}; reconciliation required`, writer);
+    }
+    episodes.recordsHeld(hold.id, reading);
   }
 
   /** The tie's verdicts recorded where they changed; the feed's starts and numbers kept; the games the pass quotes. */
@@ -460,14 +554,16 @@ class PassWork {
   async sendStops(fresh: ReadonlyArray<{ hash: Hex; reason: StopReason }>): Promise<number> {
     const { settings, set, signer, courier, writer } = this.#deps;
     const m = this.#memory;
-    const reasons = new Map(fresh.map((f) => [lower(f.hash), f.reason]));
+    const reasons = new Map<string, StopReason>(fresh.map((f) => [lower(f.hash), f.reason]));
+    for (const k of m.start.unknown.keys()) reasons.set(k, 'start');
     for (const f of fresh) {
       const s = this.res.find((x) => lower(x.orderHash) === lower(f.hash));
       if (s === undefined) continue;
       this.#set(f.hash, { state: 'stopping' });
       if (isReplaced(f.reason)) m.replacing.set(marketSideKey(s.gameId, s.scorer, sideOf(s)), f.reason === 'resign' ? 'resign' : 'move');
     }
-    const hashes = this.res.filter((s) => s.state === 'stopping' && !m.stopRefused.has(lower(s.orderHash))).map((s) => s.orderHash);
+    const unknown = [...m.start.unknown.values()].filter((h) => !m.stopRefused.has(lower(h)));
+    const hashes = [...this.res.filter((s) => s.state === 'stopping' && !m.stopRefused.has(lower(s.orderHash))).map((s) => s.orderHash), ...unknown];
     if (hashes.length === 0) return 0;
     this.#save();
     let answered = 0;
@@ -481,9 +577,16 @@ class PassWork {
       }
       for (const result of answer.results) {
         const why = reasons.get(lower(result.hash)) ?? 'again';
+        m.start.open.delete(lower(result.hash));
+        const wasUnknown = m.start.unknown.delete(lower(result.hash));
         if (result.status === 'refused') {
           m.stopRefused.add(lower(result.hash));
           writer.write('stopAnswer', { hash: result.hash, status: result.status, code: result.code, reason: why });
+          continue;
+        }
+        if (wasUnknown) {
+          answered += 1;
+          writer.write('stopAnswer', { hash: result.hash, status: result.status, reason: why, handOff: handOffText(result.handOff), held: false });
           continue;
         }
         const s = this.res.find((x) => lower(x.orderHash) === lower(result.hash));
@@ -535,7 +638,7 @@ class PassWork {
     const { settings, set, signer, writer, episodes } = this.#deps;
     const m = this.#memory;
     const out: Signed[] = [];
-    if (this.state.hold !== null || wants.length === 0) return out;
+    if (this.state.hold !== null || !this.#startDone() || wants.length === 0) return out;
     if (r.cut.versionAtH !== r.cut.versionAtFinalTip) {
       episodes.held('version', 'account', { versionAtH: r.cut.versionAtH.toString(), versionAtFinalTip: r.cut.versionAtFinalTip.toString() });
       return out;
@@ -687,4 +790,12 @@ class PassWork {
     }
     return posted;
   }
+}
+
+/** A clean shutdown: every live quote stopped, in stops of at most a hundred, each answer recorded; the locks stay. */
+export async function stopEverything(state: MakerState, memory: LoopMemory, deps: PassDeps): Promise<{ state: MakerState; stopped: number }> {
+  const work = new PassWork(state, memory, deps);
+  const live = work.res.filter((s) => s.state === 'live').map((s) => ({ hash: s.orderHash, reason: 'shutdown' as const }));
+  const stopped = await work.sendStops(live);
+  return { state: work.state, stopped };
 }

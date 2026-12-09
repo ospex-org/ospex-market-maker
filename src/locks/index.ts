@@ -200,7 +200,7 @@ function writeTemporary(folder: string, key: string, record: HolderRecord): stri
 }
 
 /** Removes this start's own temporary file, the one file the lock ever removes. */
-function removeTemporary(path: string): void {
+export function removeTemporary(path: string): void {
   try {
     unlinkSync(path);
   } catch {

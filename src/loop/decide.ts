@@ -9,7 +9,7 @@ import { FIVE_MINUTES, TEN_MINUTES } from './limits.js';
 import { lineOfPrice } from './markets.js';
 
 /** Why a quote is stopped: its number moved, its line moved, its re-sign is due, its line is done, or its game is not quoted. */
-export type StopReason = 'move' | 'oldLine' | 'resign' | 'lineDone' | 'game';
+export type StopReason = 'move' | 'oldLine' | 'resign' | 'lineDone' | 'game' | 'start' | 'shutdown';
 
 /** The stops whose quotes the maker means to replace: after them comes the immediate pass. */
 const REPLACED: ReadonlySet<StopReason> = new Set(['move', 'oldLine', 'resign']);

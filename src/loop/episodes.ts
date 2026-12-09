@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 
+import { HAND_STEP } from '../hold/release.js';
 import { printLifecycle, type EventWriter } from '../records/index.js';
 import { DAY_MS, REQUEST_TIMEOUT_MS } from './limits.js';
 
@@ -13,7 +14,7 @@ export type Quiet = 'chain' | 'feed' | 'courier';
 export type Hold = 'balance' | 'allowance' | 'floor' | 'budget' | 'version' | 'registration' | 'stale';
 
 /** The kind a report is sent under: the report command's first argument after its own. */
-export type ReportKind = 'not working' | 'working' | 'held' | 'released' | 'cap held' | 'cap released' | 'approval low';
+export type ReportKind = 'not working' | 'working' | 'held' | 'released' | 'resumed' | 'start refused' | 'cap held' | 'cap released' | 'approval low';
 
 /**
  * Runs the report command once, with no shell: its program and arguments, then the kind and one line. Records its exit
@@ -77,6 +78,26 @@ export class Episodes {
     if (!this.#open.delete(`hold:${hold}:${key}`)) return;
     this.#writer.write('held', { hold, key, state: 'released' });
     if (hold === 'balance' || hold === 'allowance') runReport(this.#command, 'released', `${hold}: ${key}`, this.#writer);
+  }
+
+  /**
+   * The hold after lost records: written, printed and reported when it begins, naming its id and the one hand step that
+   * ends it, and again once a day while it lasts, with what was last read of its operation.
+   */
+  recordsHeld(holdId: string, lastRead: string): void {
+    if (!this.#due(`hold:records:${holdId}`)) return;
+    const line = `hold ${holdId}; ended only by ${HAND_STEP}; last read: ${lastRead}`;
+    this.#writer.write('held', { hold: 'records', key: holdId, state: 'held', lastRead });
+    printLifecycle('held: records lost', line, this.#out);
+    runReport(this.#command, 'held', `records lost: ${line}`, this.#writer);
+  }
+
+  /** The end of the hold after lost records: written, printed and reported as resumed, once. */
+  recordsReleased(holdId: string, line: string): void {
+    this.#open.delete(`hold:records:${holdId}`);
+    this.#writer.write('held', { hold: 'records', key: holdId, state: 'released' });
+    printLifecycle('resumed', line, this.#out);
+    runReport(this.#command, 'resumed', line, this.#writer);
   }
 
   /** The open hold keys of one kind. */

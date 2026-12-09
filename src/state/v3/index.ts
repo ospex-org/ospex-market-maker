@@ -14,7 +14,7 @@ export const STATE_FILE = 'maker-state.json';
 export const STATE_FORMAT = 'ospex-mm-v3-state-1';
 
 /** The kinds a stored field can be: each is written as JSON one way and read back only that way. */
-type FieldKind = 'big' | 'bigOrNull' | 'int' | 'hex' | 'address' | 'text' | 'textOrNull' | 'bool';
+export type FieldKind = 'big' | 'bigOrNull' | 'int' | 'hex' | 'address' | 'text' | 'textOrNull' | 'bool';
 type ValueOf<K extends FieldKind> = K extends 'big'
   ? bigint
   : K extends 'bigOrNull'
@@ -30,8 +30,8 @@ type ValueOf<K extends FieldKind> = K extends 'big'
             : K extends 'textOrNull'
               ? string | null
               : boolean;
-type Spec = Record<string, FieldKind>;
-type Shape<S extends Spec> = { [P in keyof S]: ValueOf<S[P]> };
+export type Spec = Record<string, FieldKind>;
+export type Shape<S extends Spec> = { [P in keyof S]: ValueOf<S[P]> };
 
 /** A whole number written as a decimal string: digits only, no sign but a leading minus, no leading zero. */
 const DECIMAL = /^(0|-?[1-9]\d*)$/;
@@ -113,7 +113,7 @@ function isReservationState(value: string): value is ReservationState {
 }
 
 /** An object written as JSON by its spec: its spec's keys only, bigints as decimal strings. */
-function encodeShape<S extends Spec>(spec: S, value: Shape<S>): Record<string, unknown> {
+export function encodeShape<S extends Spec>(spec: S, value: Shape<S>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const name of Object.keys(spec)) {
     const v: unknown = value[name];
@@ -136,7 +136,7 @@ function decodeField(kind: FieldKind, raw: unknown): { ok: true; value: unknown 
 }
 
 /** An object read back by its spec: exactly its keys, in any order, each of its kind; or the first thing that is wrong. */
-function decodeShape<S extends Spec>(spec: S, raw: unknown, path: string): Shape<S> | string {
+export function decodeShape<S extends Spec>(spec: S, raw: unknown, path: string): Shape<S> | string {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return `${path} is not an object`;
   const keys = Object.keys(raw);
   for (const k of keys) if (!(k in spec)) return `${path} has an unknown key "${k}"`;

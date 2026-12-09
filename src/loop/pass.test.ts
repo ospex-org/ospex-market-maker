@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { orderHash, packNonce, type OspexOrder } from '@ospex/rules';
@@ -7,13 +7,15 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import type { BettingSet, BlockRef, Cut, LineKey } from '../chain/index.js';
-import type { CourierCode, GameBookAnswer, OrderRecord, PostAnswer, RecordAnswer, StatusAnswer, StopAnswer } from '../courier/index.js';
+import type { BookQuote, CourierCode, GameBookAnswer, MarketBookAnswer, OrderRecord, PostAnswer, RecordAnswer, SidePage, StatusAnswer, StopAnswer } from '../courier/index.js';
 import type { Instant, OddsAnswer } from '../feed/index.js';
+import { OPERATION_FORMAT, type OperationRead } from '../hold/journal.js';
+import { cancelAllInput, type HandStepFacts } from '../hold/release.js';
 import { EventWriter, type EventKind } from '../records/index.js';
 import { parseSettings } from '../settings/index.js';
 import type { MakerState, StoredReservation } from '../state/v3/index.js';
 import { Episodes } from './episodes.js';
-import { freshMemory, runPass, type CourierPort, type LoopMemory, type PassDeps, type PassReport } from './pass.js';
+import { freshMemory, runPass, stopEverything, type CourierPort, type LoopMemory, type PassDeps, type PassReport } from './pass.js';
 import type { ReadResult } from './reads.js';
 
 const addr = (n: number): Address => getAddress(`0x${n.toString(16).padStart(40, '0')}`);
@@ -65,20 +67,28 @@ interface World {
   home: number;
   away: number;
   balance?: bigint;
+  /** The account's version at H and at the final tip; both 0 unless a case sets them. */
+  versionAtH?: bigint;
+  versionAtFinalTip?: bigint;
+  /** The final tip's number, where it is below H. */
+  finalTip?: bigint;
+  /** The hold's operation as the node answers for it at this cut. */
+  handStep?: HandStepFacts | null;
 }
 
 function readOf(passId: number, w: World): ReadResult {
   const H: BlockRef = { number: w.H, hash: hashOf(w.H), parentHash: hashOf(w.H - 1n), timestamp: w.hTime };
+  const tip: BlockRef = w.finalTip === undefined ? H : { number: w.finalTip, hash: hashOf(w.finalTip), parentHash: hashOf(w.finalTip - 1n), timestamp: w.hTime };
   const cut: Cut = {
     H,
-    finalTip: H,
+    finalTip: tip,
     openGames: [{ gameId: GAME, status: 2, start: START, window: 0n, day7Clock: 0n, disputedAt: 0n, league: 'nba', date: START }],
     openTotal: 1n,
     offList: [],
     balance: w.balance ?? 10_000_000n,
     allowance: 1_000_000_000n,
-    versionAtH: 0n,
-    versionAtFinalTip: 0n,
+    versionAtH: w.versionAtH ?? 0n,
+    versionAtFinalTip: w.versionAtFinalTip ?? w.versionAtH ?? 0n,
     registered: true,
     lines: [
       {
@@ -99,7 +109,7 @@ function readOf(passId: number, w: World): ReadResult {
     passId,
     H,
     F: H,
-    finalTip: H,
+    finalTip: tip,
     cut,
     identities: [],
     ties: [
@@ -118,6 +128,7 @@ function readOf(passId: number, w: World): ReadResult {
     skipped: [],
     cursorNext: 1n,
     blocks: [],
+    handStep: w.handStep ?? null,
   };
 }
 
@@ -128,6 +139,15 @@ interface Script {
   records: RecordAnswer[];
   /** The courier's block: each admitted post's received block, and each page's block. */
   block: bigint;
+  /** The quotes the book lists on the spread at -6.5, side A, with their accounts. */
+  listed: Array<{ hash: Hex; account: Address }>;
+  /** How many of the next side pages cannot be read. */
+  sideFails: number;
+}
+
+/** A quote the book lists, as the courier gives it. */
+function listedQuote(hash: Hex, account: Address, n: number): BookQuote {
+  return { orderHash: hash, account, positionType: 0, oddsTick: 199, perLot: { bettor: 100, maker: 99 }, bettorPrice: '1.99', remaining: 100_000n, payable: 99_000n, minFill: 0n, expiry: 1796176559n, recordNumber: n };
 }
 
 function recordOf(order: OspexOrder, block: bigint): OrderRecord {
@@ -149,10 +169,16 @@ function recordOf(order: OspexOrder, block: bigint): OrderRecord {
   };
 }
 
-/** A pass's world, with everything it called and wrote in one order. */
+/**
+ * A pass's world, with everything it called and wrote in one order. Unless it is made starting, its memory is a
+ * process's after the start's stops are done.
+ */
 class Rig {
   readonly log: string[] = [];
-  readonly script: Script = { posts: [], stops: [], records: [], block: 1001n };
+  readonly script: Script = { posts: [], stops: [], records: [], block: 1001n, listed: [], sideFails: 0 };
+  operation: OperationRead = { kind: 'none' };
+  readonly reportFile: string;
+  readonly printed: string[] = [];
   readonly posted: Array<{ hash: Hex; signature: Hex }> = [];
   readonly stopped: Hex[][] = [];
   state: MakerState = { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 1n, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null };
@@ -160,8 +186,10 @@ class Rig {
   readonly deps: PassDeps;
   world: World = { H: 1000n, hTime: H_TIME, home: -115, away: -105 };
 
-  constructor(folder: string) {
+  constructor(folder: string, starting = false) {
     const log = this.log;
+    this.reportFile = join(folder, 'reports.jsonl');
+    if (!starting) this.memory.start.inventory = 'done';
     class LoggedWriter extends EventWriter {
       override write(kind: EventKind, payload: Record<string, unknown> = {}): void {
         log.push(`event:${kind}`);
@@ -194,17 +222,41 @@ class Rig {
       bookGame: async (gameId): Promise<GameBookAnswer> => {
         log.push('page');
         const block = { number: this.script.block, hash: hashOf(this.script.block), time: H_TIME };
-        return { kind: 'page', status: 200, gameId, block, final: block, markets: [], bound: 100, more: false, next: null, limit: 100 };
+        const count = { live: this.script.listed.length, boundReached: false, marked: 0 };
+        const markets = this.script.listed.length === 0 ? [] : [{ scorer: SPREAD_65.scorer, lineTicks: SPREAD_65.lineTicks, marketKey: hashOf(77n), live: { A: count, B: count } }];
+        return { kind: 'page', status: 200, gameId, block, final: block, markets, bound: 100, more: false, next: null, limit: 100 };
+      },
+      bookMarket: async (gameId, scorer, lineTicks, side): Promise<MarketBookAnswer> => {
+        log.push(`side:${side ?? '-'}`);
+        if (this.script.sideFails > 0) {
+          this.script.sideFails -= 1;
+          return { kind: 'unresolved', status: 503, code: null, detail: 'made up' };
+        }
+        const block = { number: this.script.block, hash: hashOf(this.script.block), time: H_TIME };
+        const quotes = side === 'A' ? this.script.listed.map((q, i) => listedQuote(q.hash, q.account, i + 1)) : [];
+        const page: SidePage = { side: side ?? 'A', quotes, scanned: quotes.length, marked: 0, live: quotes.length, endedOnChain: 0, markedCancelled: 0, markedFilled: 0, endedBy: 'book', next: null, limit: 500 };
+        return { kind: 'page', status: 200, gameId, market: { scorer, lineTicks, marketKey: hashOf(77n) }, block, final: block, sides: { [page.side]: page }, accounts: new Map(), bound: 500, page };
       },
     };
+    const settings = parseSettings({
+        signpost: { entry: 2 },
+        nodeUrl: 'https://made-up-node.invalid/',
+        courierUrl: 'https://made-up-courier.invalid/',
+        feedUrl: 'https://made-up-feed.invalid/',
+        account: ACCOUNT,
+        keystorePath: 'made-up/keystore.json',
+        chainId: CHAIN_ID,
+        reportCommand: [process.execPath, '-e', "require('fs').appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + '\\n')", this.reportFile],
+      });
     this.deps = {
-      settings: parseSettings({ signpost: { entry: 2 }, nodeUrl: 'https://made-up-node.invalid/', courierUrl: 'https://made-up-courier.invalid/', feedUrl: 'https://made-up-feed.invalid/', account: ACCOUNT, keystorePath: 'made-up/keystore.json', chainId: CHAIN_ID }),
+      settings,
       set: SET,
       signer: { address: ACCOUNT, signTypedData: (args) => MAKER.signTypedData(args) },
       courier,
       read: async (input) => ({ kind: 'read', result: readOf(input.passId, this.world), elapsedMs: 1 }),
       writer,
-      episodes: new Episodes(writer, null, () => 0, { write: () => true }),
+      episodes: new Episodes(writer, settings.reportCommand, () => 0, { write: (t: string) => this.printed.push(t) }),
+      journal: () => this.operation,
       save: (s) => {
         this.state = s;
       },
@@ -222,6 +274,11 @@ class Rig {
     return report;
   }
 
+  /** Each report the command was given: its kind and its line. */
+  reports(): string[][] {
+    return existsSync(this.reportFile) ? readFileSync(this.reportFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : [];
+  }
+
   count(entry: string): number {
     return this.log.filter((l) => l === entry).length;
   }
@@ -232,10 +289,10 @@ class Rig {
 }
 
 const folders: string[] = [];
-function rig(): Rig {
+function rig(starting = false): Rig {
   const folder = mkdtempSync(join(tmpdir(), 'loop-pass-'));
   folders.push(folder);
-  return new Rig(folder);
+  return new Rig(folder, starting);
 }
 afterAll(() => {
   for (const f of folders) rmSync(f, { recursive: true, force: true });
@@ -377,5 +434,188 @@ describe('a pass', () => {
     const covered = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 100_000n });
     expect(covered).toMatchObject({ signed: 2, posted: 2 });
     expect(r.count('event:held')).toBe(2);
+  });
+});
+
+/** The hold's id in these cases, and its operation's transaction B, from the account to the matching contract. */
+const HOLD = 'ab'.repeat(16);
+const TX_B: Hex = `0x${'b'.repeat(64)}`;
+const TX_C: Hex = `0x${'c'.repeat(64)}`;
+const VERSION = 0x10000000000000002n;
+const RECORDED_B: OperationRead = { kind: 'recorded', n: 1, claim: { format: OPERATION_FORMAT, holdId: HOLD, n: 1, account: ACCOUNT, chainId: CHAIN_ID, matching: SET.matching }, txHash: TX_B };
+const CANCEL = { hash: TX_B, from: ACCOUNT, to: SET.matching, nonce: 0n, input: cancelAllInput(ACCOUNT) };
+const RECEIPT_BLOCK: BlockRef = { number: 500n, hash: hashOf(500n), parentHash: hashOf(499n), timestamp: H_TIME - 1000n };
+const RECEIPT = { transactionHash: TX_B, blockHash: RECEIPT_BLOCK.hash, blockNumber: RECEIPT_BLOCK.number, status: 1 as const, logCount: 2 };
+const B_STEP: HandStepFacts = { txHash: TX_B, answer: { kind: 'step', tx: CANCEL, receipt: RECEIPT, block: RECEIPT_BLOCK, versionSet: VERSION }, finality: { kind: 'final' } };
+const AT_VERSION = { versionAtH: VERSION, versionAtFinalTip: VERSION };
+
+/** A rig at a process's start, its records lost: held under HOLD, nothing read yet. */
+function heldRig(): Rig {
+  const r = rig(true);
+  r.script.block = 1000n;
+  r.state = { ...r.state, hold: { id: HOLD, lastRead: null } };
+  return r;
+}
+
+describe('a start\'s stops', () => {
+  it('stop every quote the records hold live and every hash the book lists for the account, in one stop, before any post; the next pass signs', async () => {
+    const r = rig();
+    r.script.block = 1000n;
+    await r.pass();
+    const [home, away] = r.state.reservations.map((x) => x.orderHash);
+    const unknown = hashOf(0xdead01n);
+    const theirs = hashOf(0xdead02n);
+    r.memory = freshMemory();
+    r.script.listed = [
+      { hash: home ?? '0x', account: ACCOUNT },
+      { hash: unknown, account: ACCOUNT },
+      { hash: theirs, account: addr(0xa2) },
+    ];
+    const restart = r.log.length;
+    const first = await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(first).toMatchObject({ kind: 'complete', stopped: 3, signed: 0 });
+    expect(r.stopped.at(-1)).toEqual([home, away, unknown]);
+    expect(r.states()).toEqual([
+      [199, 'stopped'],
+      [208, 'stopped'],
+    ]);
+    const next = await r.pass({ H: 1002n, hTime: H_TIME + 4n });
+    expect(next).toMatchObject({ signed: 2, posted: 2 });
+    const after = r.log.slice(restart);
+    expect(after.indexOf('stop:3')).toBeGreaterThan(-1);
+    expect(after.indexOf('stop:3')).toBeLessThan(after.indexOf('event:quoteSigned'));
+    expect(after.filter((l) => l.startsWith('stop:'))).toEqual(['stop:3']);
+  });
+
+  it('stop 156 listed hashes in two stops, a hundred and fifty-six, each hash answered', async () => {
+    const r = heldRig();
+    r.script.listed = Array.from({ length: 156 }, (_, i) => ({ hash: hashOf(0xbeef00n + BigInt(i)), account: ACCOUNT }));
+    const report = await r.pass();
+    expect(report).toMatchObject({ kind: 'complete', stopped: 156, signed: 0 });
+    expect(r.stopped.map((s) => s.length)).toEqual([100, 56]);
+    expect(r.count('event:stopAnswer')).toBe(156);
+    expect(r.memory.start.open.size).toBe(0);
+  });
+
+  it('hold every signature while a start stop has no answer, send it again at the next pass, and sign once it is answered', async () => {
+    const r = rig(true);
+    r.script.block = 1000n;
+    const unknown = hashOf(0xdead03n);
+    r.script.listed = [{ hash: unknown, account: ACCOUNT }];
+    r.script.stops.push({ kind: 'unresolved', status: null, code: null, detail: 'the connection closed' });
+    const unanswered = await r.pass();
+    expect(unanswered).toMatchObject({ kind: 'complete', stopped: 0, signed: 0 });
+    expect(r.count('event:quoteSigned')).toBe(0);
+    const answered = await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(answered).toMatchObject({ stopped: 1, signed: 2, posted: 2 });
+    expect(r.stopped).toEqual([[unknown], [unknown]]);
+    expect(r.log.lastIndexOf('stop:1')).toBeLessThan(r.log.indexOf('event:quoteSigned'));
+  });
+
+  it('hold every signature while the inventory is not read whole, read it again at the next pass, and sign once it is', async () => {
+    const r = rig(true);
+    r.script.block = 1000n;
+    r.script.listed = [{ hash: hashOf(0xdead04n), account: ACCOUNT }];
+    r.script.sideFails = 1;
+    const partial = await r.pass();
+    expect(partial).toMatchObject({ kind: 'complete', stopped: 0, signed: 0 });
+    expect(r.memory.start.inventory).toBe('pending');
+    const whole = await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(whole).toMatchObject({ stopped: 1, signed: 2 });
+  });
+
+  it('sign at once at a first start whose book lists nothing for the account', async () => {
+    const r = rig(true);
+    r.script.block = 1000n;
+    r.script.listed = [{ hash: hashOf(0xdead05n), account: addr(0xa2) }];
+    expect(await r.pass()).toMatchObject({ stopped: 0, signed: 2, posted: 2 });
+    expect(r.stopped).toEqual([]);
+  });
+});
+
+describe('the hold after lost records', () => {
+  it('signs nothing, writes the hold once with the version at its first cut and the hand step, and reports it once; no time ends it', async () => {
+    const r = heldRig();
+    expect(await r.pass()).toMatchObject({ kind: 'complete', signed: 0 });
+    await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    const later = await r.pass({ H: 1002n, hTime: H_TIME + 10n * 86_400n });
+    expect(later.signed).toBe(0);
+    expect(r.count('event:recordsLost')).toBe(1);
+    expect(r.count('event:holdOperationRead')).toBe(1);
+    expect(r.count('event:quoteSigned')).toBe(0);
+    const line = `hold ${HOLD}; ended only by ospex-mm v3 cancel-held; last read: noOperation: no operation yet; the hand step is ospex-mm v3 cancel-held`;
+    expect(r.reports()).toEqual([['held', `records lost: ${line}`]]);
+    expect(r.printed).toEqual([`held: records lost: ${line}\n`]);
+    expect(r.state.hold).toEqual({ id: HOLD, lastRead: 'noOperation: no operation yet; the hand step is ospex-mm v3 cancel-held' });
+  });
+
+  it('stays held while its operation is pending and while its block is above the final tip; ends on the whole proof, records it, reports resumed once, then signs at the new version', async () => {
+    const r = heldRig();
+    await r.pass();
+    r.operation = RECORDED_B;
+    await r.pass({ H: 1001n, hTime: H_TIME + 2n, handStep: { txHash: TX_B, answer: { kind: 'pending', tx: CANCEL }, finality: null } });
+    await r.pass({ H: 1002n, hTime: H_TIME + 4n, ...AT_VERSION, handStep: { ...B_STEP, finality: { kind: 'notFinal' } } });
+    expect(r.count('event:quoteSigned')).toBe(0);
+    expect(r.state.hold?.lastRead).toBe("notResolved: the receipt's block 500 is above the final tip");
+    const released = await r.pass({ H: 1003n, hTime: H_TIME + 6n, ...AT_VERSION, handStep: B_STEP });
+    expect(released).toMatchObject({ signed: 2, posted: 2 });
+    expect(r.state.hold).toBeNull();
+    const ended = r.log.indexOf('event:holdOperationEnded');
+    expect(ended).toBeGreaterThan(-1);
+    expect(r.log.indexOf('event:resumed')).toBeGreaterThan(ended);
+    expect(r.log.indexOf('event:quoteSigned')).toBeGreaterThan(r.log.indexOf('event:resumed'));
+    expect(r.state.reservations.map((x) => x.nonce)).toEqual([packNonce(VERSION, 0, H_TIME + 6n), packNonce(VERSION, 0, H_TIME + 6n)]);
+    expect(r.reports().map((x) => x[0])).toEqual(['held', 'resumed']);
+    expect(r.reports()[1]).toEqual(['resumed', `hold ${HOLD} ended by ${TX_B} in block 500`]);
+    expect(r.count('event:holdOperationRead')).toBe(3);
+  });
+
+  it('refuses a final historical cancel offered at the seam for its own operation: held, reconciliation required reported once, nothing signed', async () => {
+    const r = heldRig();
+    r.operation = RECORDED_B;
+    const historical: HandStepFacts = { ...B_STEP, answer: { kind: 'step', tx: { ...CANCEL, hash: TX_C }, receipt: RECEIPT, block: RECEIPT_BLOCK, versionSet: VERSION } };
+    await r.pass({ ...AT_VERSION, handStep: historical });
+    await r.pass({ H: 1001n, hTime: H_TIME + 2n, ...AT_VERSION, handStep: historical });
+    expect(r.state.hold?.id).toBe(HOLD);
+    expect(r.count('event:quoteSigned')).toBe(0);
+    expect(r.count('event:holdOperationEnded')).toBe(0);
+    expect(r.reports()).toEqual([
+      ['held', `hold ${HOLD}: the transaction read is ${TX_C}, not the operation's ${TX_B}; reconciliation required`],
+      ['held', `records lost: hold ${HOLD}; ended only by ospex-mm v3 cancel-held; last read: reconcile: the transaction read is ${TX_C}, not the operation's ${TX_B}`],
+    ]);
+  });
+
+  it('reports a final revert of its operation once with run the step again, and stays held', async () => {
+    const r = heldRig();
+    r.operation = RECORDED_B;
+    const reverted: HandStepFacts = { txHash: TX_B, answer: { kind: 'failed', tx: CANCEL, receipt: { ...RECEIPT, status: 0 }, block: RECEIPT_BLOCK }, finality: { kind: 'final' } };
+    await r.pass({ handStep: reverted });
+    await r.pass({ H: 1001n, hTime: H_TIME + 2n, handStep: reverted });
+    expect(r.state.hold?.lastRead).toBe(`runAgain: ${TX_B} reverted in final block 500`);
+    expect(r.reports()[0]).toEqual(['held', `hold ${HOLD}: ${TX_B} reverted in final block 500; run the step again`]);
+    expect(r.reports().length).toBe(2);
+    expect(r.count('event:quoteSigned')).toBe(0);
+  });
+
+  it('after a restart while held, stays held under the same id and does not write the hold again', async () => {
+    const r = heldRig();
+    await r.pass();
+    r.memory = freshMemory();
+    await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(r.state.hold?.id).toBe(HOLD);
+    expect(r.count('event:recordsLost')).toBe(1);
+    expect(r.count('event:quoteSigned')).toBe(0);
+  });
+});
+
+describe('a clean shutdown', () => {
+  it('stops every live quote in one stop, each answer recorded with its reason', async () => {
+    const r = rig();
+    await r.pass();
+    const hashes = r.state.reservations.map((x) => x.orderHash);
+    const { state, stopped } = await stopEverything(r.state, r.memory, r.deps);
+    expect(stopped).toBe(2);
+    expect(r.stopped.at(-1)).toEqual(hashes);
+    expect(state.reservations.map((x) => x.state)).toEqual(['stopped', 'stopped']);
   });
 });

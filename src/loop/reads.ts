@@ -1,7 +1,8 @@
 import type { Address, Hex } from 'viem';
 
-import { readCut, readFills, readGameOnce, readHeads, walk, type BettingSet, type BlockRef, type ChainNode, type Cut, type Fill, type GameIdentity, type LineKey, type Skip } from '../chain/index.js';
+import { readColdStart, readCut, readFills, readGameOnce, readHandStep, readHeads, walk, type BettingSet, type BlockRef, type ChainNode, type Cut, type Fill, type GameIdentity, type LineKey, type Skip } from '../chain/index.js';
 import type { FeedClient, Instant, OddsAnswer } from '../feed/index.js';
+import type { Finality, HandStepFacts } from '../hold/release.js';
 import { chooseLowest, tieBeforeFeed, tieWithRow, type TieAnswer, type Tied } from '../policy/tie.js';
 import { distinctLines, lineOfPrice, priceGame } from './markets.js';
 
@@ -31,6 +32,8 @@ export interface ReadInput {
   /** The courier's published reporters, read this pass. */
   published: readonly Address[];
   marginBps: number;
+  /** The hold's recorded transaction, read at this cut while the maker holds; null otherwise. */
+  holdTx: Hex | null;
   /** The open list's page size; the adapter's own unless a test asks for another. */
   pageSize?: bigint;
 }
@@ -63,6 +66,8 @@ export interface ReadResult {
   /** The cursor after the fills read. */
   cursorNext: bigint;
   blocks: BlockOnChain[];
+  /** The hold's operation as the node answered for it at this cut, or null where none was asked. */
+  handStep: HandStepFacts | null;
 }
 
 export type ReadOutcome = { kind: 'read'; result: ReadResult } | { kind: 'incomplete'; detail: string };
@@ -79,10 +84,24 @@ function markRef(mark: BlockMark): BlockRef {
 }
 
 /**
+ * Where a receipt's block stands against F's chain: above the final tip, or walked from the final tip down to its
+ * number and found there by its hash, or not.
+ */
+async function finalityOf(node: ChainNode, block: BlockRef, finalTip: BlockRef, known: readonly BlockRef[]): Promise<Finality> {
+  if (block.number > finalTip.number) return { kind: 'notFinal' };
+  const w = await walk(node, finalTip, block, known);
+  if (w.kind === 'incomplete') return { kind: 'unread', detail: w.detail };
+  return w.kind === 'joined' ? { kind: 'final' } : { kind: 'offChain' };
+}
+
+/**
  * One pass's reads, in order: H and F, the walk that proves H on F's chain, the open list and each new game's
  * identity, the tie's tests 1 and 2, the feed for the games that pass them, the cut completed at the same H and final
  * tip for every line held, counted or named by the feed, the fills from the cursor to H, and each held fill's block
- * against H's chain. Any read that fails makes the whole phase incomplete: nothing partial is returned.
+ * against H's chain. Any read that fails makes the whole phase incomplete: nothing partial is returned. While the
+ * maker holds, the hold's recorded transaction is read last, by its hash, and its block walked against F's chain; that
+ * read failing is an answer about the operation, not an incomplete phase. A state with no fills read yet reads from the
+ * deploy block.
  */
 export async function readPhase(input: ReadInput, clients: ReadClients): Promise<ReadOutcome> {
   const { node, feed } = clients;
@@ -147,7 +166,7 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
   const lines = distinctLines([...input.heldLines, ...candidates]);
   const whole = await readCut(node, set, at, { ...base, lines, signLines: distinctLines(candidates) });
   if (whole.kind === 'incomplete') return whole;
-  const fills = await readFills(node, set, account, { next: input.cursorNext }, H);
+  const fills = input.cursorNext === set.deployBlock ? await readColdStart(node, set, account, H) : await readFills(node, set, account, { next: input.cursorNext }, H);
   if (fills.kind === 'incomplete') return fills;
 
   const blocks: BlockOnChain[] = [];
@@ -156,6 +175,13 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
     const w = await walk(node, H, markRef(mark), known);
     if (w.kind === 'incomplete') return w;
     blocks.push({ ...mark, onChain: w.kind === 'joined' });
+  }
+
+  let handStep: HandStepFacts | null = null;
+  if (input.holdTx !== null) {
+    const answer = await readHandStep(node, set, account, input.holdTx);
+    const finality = answer.kind === 'step' || answer.kind === 'failed' || answer.kind === 'noVersionLog' ? await finalityOf(node, answer.block, joined.finalTip, known) : null;
+    handStep = { txHash: input.holdTx, answer, finality };
   }
 
   return {
@@ -175,6 +201,7 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
       skipped: fills.skipped,
       cursorNext: fills.cursor.next,
       blocks,
+      handStep,
     },
   };
 }

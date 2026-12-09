@@ -4,7 +4,7 @@ import { closeSync, fsyncSync, openSync, renameSync, writeSync } from 'node:fs';
 export const FILE_MODE = 0o600;
 
 /** Writes every byte to an open file, however many calls it takes, then flushes the file to disk. */
-function writeAllAndFlush(fd: number, data: string | Uint8Array): void {
+export function writeAllAndFlush(fd: number, data: string | Uint8Array): void {
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
   let done = 0;
   while (done < bytes.length) done += writeSync(fd, bytes, done, bytes.length - done);

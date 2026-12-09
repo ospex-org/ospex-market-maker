@@ -1,0 +1,239 @@
+// A restart never leaves an old quote fillable for long. The kill is in process: the maker is dropped with no
+// shutdown, so it sends no stop and writes nothing more, and a new maker starts on its state folder and lock. The
+// Crosses that probe an old quote's window are the test's own, sent through the other relay, never the courier's.
+// Each game starts a day after its date's row is made, well after the quotes' ten-minute expiry.
+
+import { readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { splitNonce } from '@ospex/rules';
+import { toFunctionSelector, type Abi, type Hex } from 'viem';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+
+/** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
+const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
+const QUOTES_PER_GAME = 6;
+const STOP_MESSAGE_MOST = 100;
+const HOUR = 3_600n;
+
+let mr: MakerRig;
+let maker: MakerOnRig;
+
+beforeAll(async () => {
+  mr = await startMakerRig('mm_restart');
+  maker = await openReleased(mr);
+});
+afterAll(async () => {
+  await mr?.close();
+});
+
+const mine = (q: QuoteOnBook): boolean => q.account.toLowerCase() === mr.account.toLowerCase();
+
+async function ownQuotes(games: readonly GameFixture[]): Promise<QuoteOnBook[]> {
+  const out: QuoteOnBook[] = [];
+  for (const g of games) out.push(...(await mr.book(g.gameId)).filter(mine));
+  return out;
+}
+
+/** A revert's custom error named against the matching contract's errors; any other text as it is. */
+function errorName(reason: string): string {
+  const selector = /custom error (0x[0-9a-fA-F]{8})/.exec(reason)?.[1]?.toLowerCase();
+  if (selector === undefined) return reason;
+  for (const item of mr.rig.abis.OspexMatching as Abi) {
+    if (item.type === 'error' && toFunctionSelector(`${item.name}(${item.inputs.map((i) => i.type).join(',')})`) === selector) return item.name;
+  }
+  return reason;
+}
+
+/** A cent of the taker's against one quote, crossing it, sent by the test at block time `at`. */
+async function probe(q: QuoteOnBook, at: bigint): Promise<{ filled: true; hash: Hex } | { filled: false; reason: string }> {
+  const r = await mr.crossOld(q.orderHash, { positionType: q.positionType === 0 ? 1 : 0, oddsTick: CROSSING[q.oddsTick] ?? 0, risk: CENT, at });
+  return r.filled ? r : { filled: false, reason: errorName(r.reason) };
+}
+
+function stopRequestsSince(from: number): Array<{ hashes: string[]; status: number }> {
+  return mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/stops' ? [{ hashes: (mr.courier.bodies[i] as { orderHashes: string[] }).orderHashes, status: s.status }] : []));
+}
+
+function firstIndex(from: number, path: string): number {
+  return mr.courier.seen.findIndex((s, i) => i >= from && s.method === 'POST' && s.path === path);
+}
+
+function lastIndex(from: number, path: string): number {
+  let last = -1;
+  mr.courier.seen.forEach((s, i) => {
+    if (i >= from && s.method === 'POST' && s.path === path) last = i;
+  });
+  return last;
+}
+
+const since = (from: number): EventLine[] => mr.events(maker).slice(from);
+
+describe('a restart never leaves an old quote fillable for long', () => {
+  it('78 quotes live, the maker killed and started: every old stop answered before the first new post, none listed; a test Cross a second before the expiry fills, one at the expiry is skipped', async () => {
+    const games: GameFixture[] = [];
+    for (let i = 0; i < 13; i++) games.push(await mr.tiedGame());
+    await maker.pass();
+    const old = await ownQuotes(games);
+    expect(old).toHaveLength(13 * QUOTES_PER_GAME);
+    const from = mr.courier.seen.length;
+    const at = mr.events(maker).length;
+    maker = await mr.restart(maker);
+    await maker.pass();
+    await mr.rig.mine(1);
+    await maker.pass();
+    const answered = new Map(since(at).filter((e) => e.kind === 'stopAnswer').map((e) => [String(e.hash).toLowerCase(), String(e.status)]));
+    for (const q of old) expect(answered.get(q.orderHash.toLowerCase())).toBe('stopped');
+    expect(lastIndex(from, '/v1/stops')).toBeLessThan(firstIndex(from, '/v1/orders'));
+    expect(firstIndex(from, '/v1/orders')).toBeGreaterThan(-1);
+    const listed = new Set((await ownQuotes(games)).map((q) => q.orderHash.toLowerCase()));
+    for (const q of old) expect(listed.has(q.orderHash.toLowerCase())).toBe(false);
+    const [first, second] = old.filter((q) => q.lineTicks === -35 && q.positionType === 0);
+    if (first === undefined || second === undefined) throw new Error('two old Bucks quotes were expected');
+    const expiry = BigInt(first.expiry);
+    expect(await probe(first, expiry - 1n)).toMatchObject({ filled: true });
+    const late = await probe(second, BigInt(second.expiry));
+    expect(late.filled).toBe(false);
+    expect((late as { reason: string }).reason).toMatch(/NothingFilled/);
+  });
+
+  it('more than 100 hashes, a game untied after the crash, the records deleted: the old quotes found on the pages and stopped in two messages; held and reported; no time ends the hold; the hand step, once final, resumes it at the new version', async () => {
+    const more: GameFixture[] = [];
+    for (let i = 0; i < 5; i++) more.push(await mr.tiedGame());
+    await maker.pass();
+    const everyGame = Array.from({ length: Number(await mr.rig.read<bigint>(mr.rig.addresses.games, mr.rig.abis.OspexGames as Abi, 'gameCount')) }, (_, i) => ({ gameId: BigInt(i + 1) }) as GameFixture);
+    const old = await ownQuotes(everyGame);
+    expect(old.length).toBeGreaterThan(STOP_MESSAGE_MOST);
+    const untied = more[0] as GameFixture;
+    mr.feed.rows.delete(untied.key);
+    for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+    const from = mr.courier.seen.length;
+    maker = await mr.restart(maker);
+    await maker.pass();
+    const stops = stopRequestsSince(from);
+    expect(stops).toHaveLength(2);
+    expect(stops.map((s) => s.status)).toEqual([200, 200]);
+    const stopped = new Set(stops.flatMap((s) => s.hashes.map((h) => h.toLowerCase())));
+    for (const q of old) expect(stopped.has(q.orderHash.toLowerCase())).toBe(true);
+    expect(firstIndex(from, '/v1/orders')).toBe(-1);
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    const lost = mr.events(maker).filter((e) => e.kind === 'recordsLost');
+    expect(lost).toHaveLength(1);
+    expect(maker.printed.some((p) => p.includes(`held: records lost: hold ${String(lost[0]?.holdId)}`))).toBe(true);
+    const latestExpiry = old.reduce((a, q) => (BigInt(q.expiry) > a ? BigInt(q.expiry) : a), 0n);
+    await mr.rig.increaseTime(latestExpiry - (await mr.rig.time()) + 1n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    mr.finalLag(3n);
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    await mr.rig.mine(1);
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    mr.finalLag(0n);
+    await maker.pass();
+    await maker.pass();
+    const resumed = mr.events(maker).filter((e) => e.kind === 'resumed');
+    expect(resumed).toHaveLength(1);
+    expect(String(resumed[0]?.txHash)).toBe(String((step as { txHash?: string }).txHash));
+    const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 's_version', [mr.account]);
+    const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned');
+    expect(signed.length).toBeGreaterThan(0);
+    for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+  });
+});
+
+describe('a cancel, a frozen header and the life’s modes, on a rig of their own: the first two cases spend the courier’s budget for this address', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_modes');
+    maker = await openReleased(mr);
+  });
+
+  it("cancelAll from Flow A's key: every old quote skipped as cancelled; no signature until the new version is final; then quotes at it, and a new one fills", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const old = (await mr.book(game.gameId)).filter(mine);
+    expect(old).toHaveLength(2);
+    mr.finalLag(3n);
+    await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+    const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 's_version', [mr.account]);
+    for (const q of old) {
+      const r = await probe(q, (await mr.rig.time()) + 1n);
+      expect(r.filled).toBe(false);
+      expect((r as { reason: string }).reason).toMatch(/NothingFilled/);
+    }
+    const at = mr.events(maker).length;
+    await maker.pass();
+    expect(since(at).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    mr.finalLag(0n);
+    await maker.pass();
+    await maker.pass();
+    const fresh = since(at).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+    console.log(`# after the cancel turned final: ${JSON.stringify(since(at).filter((e) => e.kind !== 'stopAnswer' && e.kind !== 'postAnswer').map((e) => [e.kind, e.reason ?? e.hold ?? e.state ?? e.status ?? null, e.key ?? e.gameId ?? null]).slice(-20))}`);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const e of fresh) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+    const r = await mr.takeFinal({ gameId: game.gameId, scorer: mr.rig.addresses.spread, lineTicks: -35, positionType: 1, oddsTick: 196, risk: CENT });
+    expect(r.state).toBe('confirmed');
+  });
+
+  it('a restart on a frozen header: no hash the old maker signed is posted again; the replacement waits for a new second, then goes up at once', async () => {
+    mr.finalLag(0n);
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const old = new Set((await mr.book(game.gameId)).filter(mine).map((q) => q.orderHash.toLowerCase()));
+    expect(old.size).toBe(2);
+    const frozen = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    mr.holdNodeAt(frozen);
+    const from = mr.courier.seen.length;
+    const before = mr.events(maker).length;
+    maker = await mr.restart(maker);
+    await maker.pass();
+    await maker.pass();
+    const posted = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/orders' ? [mr.courier.bodies[i] as { order: { gameId: string } }] : []));
+    const signedHere = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+    for (const e of signedHere) expect(old.has(String(e.orderHash).toLowerCase())).toBe(false);
+    expect(posted.filter((b) => b.order.gameId === game.gameId.toString())).toEqual([]);
+    expect((await mr.book(game.gameId)).filter(mine)).toEqual([]);
+    mr.holdNodeAt(null);
+    await mr.rig.increaseTime(1n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    const fresh = (await mr.book(game.gameId)).filter(mine);
+    expect(fresh).toHaveLength(2);
+    for (const q of fresh) expect(old.has(q.orderHash.toLowerCase())).toBe(false);
+  });
+
+  it("the life's mode: at the start, a quote signed two hours before its start and stopped at the courier still fills an hour later; at ten minutes, the same quote is skipped once its ten minutes end", async () => {
+    mr.finalLag(0n);
+    mr.holdNodeAt(null);
+    maker = await mr.restart(maker, { life: 'start' });
+    await maker.pass();
+    const startOnly = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 2n * HOUR + 600n });
+    await maker.pass();
+    const [q] = (await mr.book(startOnly.gameId)).filter((x) => mine(x) && x.positionType === 0);
+    if (q === undefined) throw new Error('no quote at the start mode');
+    expect(BigInt(q.expiry)).toBeLessThanOrEqual(startOnly.start);
+    expect(BigInt(q.expiry)).toBeGreaterThan((await mr.rig.time()) + HOUR);
+    await maker.shutdown();
+    expect((await mr.record(q.orderHash)).ended).toBe('stopped');
+    expect(await probe(q, (await mr.rig.time()) + HOUR)).toMatchObject({ filled: true });
+
+    maker = await mr.restart(maker, { life: 'ten-minutes' });
+    await maker.pass();
+    const tenMinutes = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 2n * HOUR + 600n });
+    await maker.pass();
+    const [p] = (await mr.book(tenMinutes.gameId)).filter((x) => mine(x) && x.positionType === 0);
+    if (p === undefined) throw new Error('no quote at ten minutes');
+    const h = BigInt(String((mr.events(maker).filter((e) => e.kind === 'quoteSigned' && String(e.orderHash).toLowerCase() === p.orderHash.toLowerCase())[0]?.H as { time: string }).time));
+    expect(BigInt(p.expiry)).toBe(h + 600n);
+    await maker.shutdown();
+    const late = await probe(p, BigInt(p.expiry));
+    expect(late.filled).toBe(false);
+    expect((late as { reason: string }).reason).toMatch(/NothingFilled/);
+  });
+});

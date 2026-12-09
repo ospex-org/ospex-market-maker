@@ -33,6 +33,7 @@ export const EVENT_KINDS = [
   'immediatePass',
   'moved',
   'feedChanged',
+  'priceRefused',
   'fill',
   'fillMarked',
   'fillFinal',

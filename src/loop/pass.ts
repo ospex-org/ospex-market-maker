@@ -74,6 +74,8 @@ export interface LoopMemory {
   matchTimes: Map<bigint, bigint>;
   /** Each market's last priced numbers, by game and market. */
   prices: Map<string, PriceSeen>;
+  /** Each market's refusals as last recorded, by game and market: recorded again only when they change. */
+  refused: Map<string, string>;
   /** A side that lost a clock race, with the header that lost: signed again only from a newer one. */
   lostRace: Map<string, bigint>;
   /** Hashes stopped, ended or refused, with their expiry: never signed again while they could still be made. */
@@ -101,6 +103,7 @@ export function freshMemory(): LoopMemory {
     tied: new Map(),
     matchTimes: new Map(),
     prices: new Map(),
+    refused: new Map(),
     lostRace: new Map(),
     spent: new Map(),
     ended: new Map(),
@@ -546,7 +549,10 @@ class PassWork {
         if (o.answer.kind !== 'notFound') failed += 1;
         continue;
       }
-      for (const p of priceGame(o.answer, settings.marginBps)) if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { price: p, readAtMs });
+      for (const p of priceGame(o.answer, settings.marginBps)) {
+        if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { price: p, readAtMs });
+        this.#recordRefusals(o.gameId, p);
+      }
     }
     if (failed > 0) episodes.notWorking('feed', `${failed} odds reads failed`);
     else if (r.odds.length > 0) episodes.working('feed');
@@ -558,6 +564,26 @@ class PassWork {
       out.push({ gameId: open.gameId, start: open.start, matchTime, prices });
     }
     return out;
+  }
+
+  /**
+   * A market refused, or a side of a priced market not quoted, recorded with the numbers as served: once, and again
+   * only when the refusals change.
+   */
+  #recordRefusals(gameId: bigint, p: MarketPrice): void {
+    const key = `${gameId}:${p.market}`;
+    const refusals =
+      p.kind === 'refused'
+        ? [{ side: null, reason: p.reason, tick: null }]
+        : p.sides.flatMap((s) => (s.kind === 'noQuote' ? [{ side: s.side, reason: s.reason, tick: s.tick }] : []));
+    if (refusals.length === 0) {
+      this.#memory.refused.delete(key);
+      return;
+    }
+    const seen = JSON.stringify({ refusals, served: p.served });
+    if (this.#memory.refused.get(key) === seen) return;
+    this.#memory.refused.set(key, seen);
+    for (const r of refusals) this.#deps.writer.write('priceRefused', { gameId: gameId.toString(), market: p.market, ...r, served: p.served });
   }
 
   /** The games whose quotes stop: decided not tied, or off the open list. */

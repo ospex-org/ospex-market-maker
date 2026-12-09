@@ -155,6 +155,14 @@ export interface MakerRig {
    * `oddsTick`, against one of Flow A's quotes, named by its hash and read back signed from the courier's record.
    */
   crossOld(hash: Hex, bet: { positionType: 0 | 1; oddsTick: number; risk: bigint; at?: bigint }): Promise<{ filled: true; hash: Hex } | { filled: false; reason: string }>;
+  /**
+   * The test's own Cross, sent through the other relay, against an order the test signs with Flow A's key and the nonce
+   * given; the taking order is on the other side, at `bet.oddsTick`.
+   */
+  crossSigned(
+    resting: { gameId: bigint; scorer: Address; lineTicks: number; positionType: 0 | 1; oddsTick: number; risk: bigint; nonce: bigint },
+    bet: { oddsTick: number; risk: bigint },
+  ): Promise<{ filled: true; hash: Hex } | { filled: false; reason: string }>;
   /** The courier's lane holds, on a rig started hooked. */
   hooks(): HookControl;
   /** The courier's record of an order over HTTP. */
@@ -368,6 +376,14 @@ export async function startMakerRig(prefix: string, options: { hooked?: boolean 
       const signature = await orders.sign(rig.accounts.taker, taking, CHAIN_ID, rig.addresses.matching);
       if (bet.at !== undefined) await rig.setNextBlockTime(bet.at);
       return orders.crossFromTheTest(rig, { order: taking, signature }, [{ order: quote, signature: String(record.signature) as Hex }]);
+    },
+    async crossSigned(o, bet) {
+      const T = await rig.time();
+      const quote: RigOrder = { ...orders.orderOn(rig, rig.accounts.maker, { expiry: T + 600n, gameId: o.gameId, scorer: o.scorer, lineTicks: o.lineTicks, oddsTick: o.oddsTick, riskAmount: o.risk, minFill: 0n, nonce: o.nonce }), positionType: o.positionType };
+      const signature = await orders.sign(rig.accounts.maker, quote, CHAIN_ID, rig.addresses.matching);
+      const taking: RigOrder = { ...orders.orderOn(rig, rig.accounts.taker, { expiry: T + 30n, gameId: o.gameId, scorer: o.scorer, lineTicks: o.lineTicks, oddsTick: bet.oddsTick, riskAmount: bet.risk, minFill: 0n }), positionType: o.positionType === 0 ? 1 : 0 };
+      const takingSignature = await orders.sign(rig.accounts.taker, taking, CHAIN_ID, rig.addresses.matching);
+      return orders.crossFromTheTest(rig, { order: taking, signature: takingSignature }, [{ order: quote, signature }]);
     },
     hooks() {
       const hooks = stack.courier.hooks;

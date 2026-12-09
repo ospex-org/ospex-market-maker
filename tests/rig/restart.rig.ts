@@ -6,16 +6,22 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { splitNonce } from '@ospex/rules';
+import { packNonce, splitNonce } from '@ospex/rules';
 import { toFunctionSelector, type Abi, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { OWN_GRANT } from '../../src/loop/limits.js';
 import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
 const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
 const QUOTES_PER_GAME = 6;
 const STOP_MESSAGE_MOST = 100;
+/** How far ahead of the chain's time the floor is raised: a number no order the maker signed has reached. */
+const FLOOR_AHEAD = 3_600n;
+/** The tick of the test's own orders on each line, crossed at its CROSSING tick. */
+const FLOOR_TICK = 204;
+const SPREAD_LINE = -35;
 const HOUR = 3_600n;
 
 let mr: MakerRig;
@@ -235,5 +241,23 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     const late = await probe(p, BigInt(p.expiry));
     expect(late.filled).toBe(false);
     expect((late as { reason: string }).reason).toMatch(/NothingFilled/);
+  });
+
+  it('raiseFloor on the spread line to T: an order numbered T − 1 there is skipped, one numbered T fills, and one numbered T − 1 on the moneyline still fills', async () => {
+    const game = await mr.tiedGame({ odds: { total: null } });
+    const abi = mr.rig.abis.OspexMatching as Abi;
+    const { matching, spread, moneyline } = mr.rig.addresses;
+    const version = await mr.rig.read<bigint>(matching, abi, 's_version', [mr.account]);
+    const T = (await mr.rig.time()) + FLOOR_AHEAD;
+    await mr.rig.write(mr.rig.accounts.maker, matching, abi, 'raiseFloor', [mr.account, game.gameId, spread, SPREAD_LINE, T]);
+    expect(await mr.rig.read<bigint>(matching, abi, 'getFloor', [mr.account, game.gameId, spread, SPREAD_LINE])).toBe(T);
+    const numbered = (n: bigint): bigint => packNonce(version, OWN_GRANT, n);
+    const onSpread = { gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE, positionType: 0 as const, oddsTick: FLOOR_TICK, risk: CENT };
+    const below = await mr.crossSigned({ ...onSpread, nonce: numbered(T - 1n) }, { oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT });
+    expect(below.filled).toBe(false);
+    expect(errorName((below as { reason: string }).reason)).toMatch(/NothingFilled/);
+    expect(await mr.crossSigned({ ...onSpread, nonce: numbered(T) }, { oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT })).toMatchObject({ filled: true });
+    const onMoneyline = { ...onSpread, scorer: moneyline, lineTicks: 0, nonce: numbered(T - 1n) };
+    expect(await mr.crossSigned(onMoneyline, { oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT })).toMatchObject({ filled: true });
   });
 });

@@ -110,3 +110,88 @@ describe('the cap', () => {
     expect(mr.events(maker).filter((e) => e.kind === 'capReleased')).toHaveLength(1);
   });
 });
+
+const DIME = 100_000n;
+/** What a cent of the taker's fills of a quote at 204: 96 lots of 100. */
+const A_CENT_AT_204 = 9_600n;
+/** A dime quote at 204 after a cent has filled it. */
+const DIME_LESS_A_CENT = DIME - A_CENT_AT_204;
+/** How far before a quote's expiry its renewal is driven: within one pass of it at the rig's tick, as the renewals above. */
+const BEFORE_EXPIRY = 1n;
+const LINE = -35;
+
+describe('the frozen budget on a same-market post, on a rig of its own: room that a fill on the other side frees is never added', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_cap_frozen');
+    maker = await openReleased(mr, { cap: CAP });
+  });
+
+  const orderOf = (e: EventLine): { gameId?: unknown; positionType?: unknown; riskAmount?: unknown } => (e.order ?? {}) as { gameId?: unknown; positionType?: unknown; riskAmount?: unknown };
+
+  function signedOn(from: number, gameId: bigint, side: 0 | 1): EventLine[] {
+    return mr.events(maker).slice(from).filter((e) => e.kind === 'quoteSigned' && String(orderOf(e).gameId) === gameId.toString() && Number(orderOf(e).positionType) === side);
+  }
+
+  function postsOn(from: number, gameId: bigint, side: 0 | 1): number {
+    return mr.courier.seen.filter((s, i) => {
+      const order = (mr.courier.bodies[i] as { order?: { gameId?: unknown; positionType?: unknown } } | undefined)?.order;
+      return i >= from && s.method === 'POST' && s.path === '/v1/orders' && String(order?.gameId) === gameId.toString() && Number(order?.positionType) === side;
+    }).length;
+  }
+
+  /** Drives the maker as `drive` says, then reads that side A got no signature, no post and no quote, and that B stands at 90,400. */
+  async function nothingOnA(gameId: bigint, step: string, drive: () => Promise<void>): Promise<void> {
+    const seen = mr.courier.seen.length;
+    const lines = mr.events(maker).length;
+    await drive();
+    const onA = signedOn(lines, gameId, 0);
+    const listed = await own(gameId);
+    console.log(`# ${step}: A signed ${JSON.stringify(onA.map((e) => orderOf(e).riskAmount))}, A posts ${postsOn(seen, gameId, 0)}; listed ${JSON.stringify(listed.map((q) => [q.positionType, q.remaining]))}`);
+    expect(onA).toEqual([]);
+    expect(postsOn(seen, gameId, 0)).toBe(0);
+    expect(listed.filter((q) => q.positionType === 0)).toEqual([]);
+    expect(listed.filter((q) => q.positionType === 1).map((q) => BigInt(q.remaining))).toEqual([DIME_LESS_A_CENT]);
+  }
+
+  it("A filled whole trips the cap at 100,000 with B's 100,000 left; a cent of B frees 9,984 on A, 9,900 posted without the freeze, and A gets nothing through two passes, a clean restart and a renewal, while B keeps 90,400", async () => {
+    const spread = mr.rig.addresses.spread;
+    const g = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const first = await own(g.gameId);
+    expect(first.map((q) => [q.positionType, q.oddsTick, BigInt(q.remaining)]).sort()).toEqual([
+      [0, 204, DIME],
+      [1, 204, DIME],
+    ]);
+    const a = first.find((q) => q.positionType === 0) as QuoteOnBook;
+    while ((await mr.position(g.gameId, spread, LINE, 0)).risk < DIME) {
+      expect(await mr.crossOld(a.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    }
+    expect((await mr.position(g.gameId, spread, LINE, 0)).risk).toBe(DIME);
+    await maker.pass();
+    const trip = mr.events(maker).filter((e) => e.kind === 'capHeld');
+    expect(trip).toHaveLength(1);
+    expect(trip[0]).toMatchObject({ matchedAtTrip: DIME.toString(), residualAtTrip: DIME.toString() });
+    await cent(g.gameId, 1);
+    expect((await mr.position(g.gameId, spread, LINE, 1)).risk).toBe(A_CENT_AT_204);
+
+    await nothingOnA(g.gameId, 'two passes after the cent', async () => {
+      await maker.pass();
+      await maker.pass();
+    });
+    maker = await mr.restart(maker, { cap: CAP });
+    await nothingOnA(g.gameId, 'a clean restart, then two passes', async () => {
+      await maker.pass();
+      await maker.pass();
+    });
+    const lines = mr.events(maker).length;
+    await nothingOnA(g.gameId, 'the renewal of B', async () => {
+      const expiry = (await own(g.gameId)).reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
+      await mr.rig.increaseTime(expiry - (await mr.rig.time()) - BEFORE_EXPIRY);
+      await mr.rig.mine(1);
+      await maker.pass();
+      await maker.pass();
+    });
+    expect(signedOn(lines, g.gameId, 1).map((e) => BigInt(String(orderOf(e).riskAmount)))).toEqual([DIME_LESS_A_CENT]);
+  });
+});

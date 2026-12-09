@@ -44,6 +44,8 @@ export interface Reservation {
   courierBlockAfterStop: bigint | null;
   /** For `handedOff`: whether the Cross's receipt is shown in a block on the final chain, at or under its tip. */
   handOffFinal: boolean;
+  /** The account version it is signed at: it can fill only while the account's version is this one. */
+  version: bigint;
 }
 
 /** What is left of a reservation's stake: the stake less its canonical fills, never below zero. */
@@ -51,20 +53,28 @@ export function remaining(r: Reservation): bigint {
   return r.stake > r.filled ? r.stake - r.filled : 0n;
 }
 
-/** The pass's view that decides a release: its header and the tip of its final chain, the cut complete and joined. */
+/**
+ * The pass's view that decides a release: its header, the tip of its final chain and the account's version at that tip,
+ * the cut complete and joined.
+ */
 export interface ReleaseView {
   headerNumber: bigint;
   finalTipTime: bigint;
+  finalVersion: bigint;
 }
 
 /**
  * Whether a reservation's unfilled remainder is released at this pass. Any state, once a final block's time is at or
- * past the signed expiry: nothing can fill it after that block. `stopped`, once the pass's header is at or past a
- * courier block seen after the stop's answer. `handedOff`, once its Cross's receipt is shown final. Nothing else
- * releases it: a header past the stops alone never releases a hand-off, and a mined receipt alone never does.
+ * past the signed expiry: nothing can fill it after that block. Any state, once the account's version at the final tip
+ * is above the one it is signed at: a cancel only ever raises the version, so the contract skips it as cancelled at
+ * every later block. A final tip read below the cancel shows a version not above it, and releases nothing. `stopped`,
+ * once the pass's header is at or past a courier block seen after the stop's answer. `handedOff`, once its Cross's
+ * receipt is shown final. Nothing else releases it: a header past the stops alone never releases a hand-off, and a
+ * mined receipt alone never does.
  */
 export function isReleased(r: Reservation, view: ReleaseView): boolean {
   if (view.finalTipTime >= r.expiry) return true;
+  if (view.finalVersion > r.version) return true;
   if (r.state === 'stopped') return r.courierBlockAfterStop !== null && view.headerNumber >= r.courierBlockAfterStop;
   if (r.state === 'handedOff') return r.handOffFinal;
   return false;

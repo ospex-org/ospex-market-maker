@@ -1,3 +1,4 @@
+import { splitNonce } from '@ospex/rules';
 import { getAddress, type Address, type Hex } from 'viem';
 
 import type { BettingSet, Cut, LineKey } from '../chain/index.js';
@@ -119,6 +120,7 @@ export function asReservation(r: StoredReservation, filled: bigint): Reservation
     expiry: r.expiry,
     courierBlockAfterStop: r.courierBlockAfterStop,
     handOffFinal: r.handOffFinal,
+    version: splitNonce(r.nonce).version,
   };
 }
 

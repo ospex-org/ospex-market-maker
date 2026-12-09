@@ -26,6 +26,8 @@ export interface ReadInput {
   trackedGames: readonly bigint[];
   /** Lines held, or with a counted signature. */
   heldLines: readonly LineKey[];
+  /** The lines of every number the maker keeps from an earlier read: a chosen game's are read with their floor. */
+  pricedLines: readonly LineKey[];
   /** Blocks of fills not yet shown final: each is checked against H's chain. */
   openFillBlocks: readonly BlockMark[];
   /** Games whose identity is known: never read again. */
@@ -124,8 +126,9 @@ export async function readHandFacts(node: ChainNode, set: BettingSet, account: A
 /**
  * One pass's reads, in order: H and F, the walk that proves H on F's chain, the open list and each new game's
  * identity, the tie's tests 1 and 2, the feed for the games that pass them, the cut completed at the same H and final
- * tip for every line held, counted or named by the feed, the fills from the cursor to H, and each held fill's block
- * against H's chain. Any read that fails makes the whole phase incomplete: nothing partial is returned. While the
+ * tip for every line held, counted, named by the feed or named by a number kept for a chosen game, the fills from the
+ * cursor to H, and each held fill's block against H's chain. Any read that fails makes the whole phase incomplete:
+ * nothing partial is returned. While the
  * maker holds, the hold's recorded transaction is read last, by its hash, and its block walked against F's chain; that
  * read failing is an answer about the operation, not an incomplete phase. A state with no fills read yet reads from the
  * deploy block.
@@ -185,8 +188,10 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
     for (const price of priceGame(answer, input.marginBps)) if (price.kind === 'priced') candidates.push(lineOfPrice(set, gameId, price));
   }
 
-  const lines = distinctLines([...input.heldLines, ...candidates]);
-  const whole = await readCut(node, set, at, { ...base, lines, signLines: distinctLines(candidates) });
+  const chosenGames = new Set(chosen.values());
+  const signLines = distinctLines([...candidates, ...input.pricedLines.filter((l) => chosenGames.has(l.gameId))]);
+  const lines = distinctLines([...input.heldLines, ...signLines]);
+  const whole = await readCut(node, set, at, { ...base, lines, signLines });
   if (whole.kind === 'incomplete') return whole;
   const fills = input.cursorNext === set.deployBlock ? await readColdStart(node, set, account, H) : await readFills(node, set, account, { next: input.cursorNext }, H);
   if (fills.kind === 'incomplete') return fills;

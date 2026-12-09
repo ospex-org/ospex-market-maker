@@ -40,6 +40,9 @@ function book(line: LineKey, change: Partial<LineBook>): LineBook {
 
 const hashOf = (n: number): Hex => `0x${n.toString(16).padStart(64, '0')}`;
 
+/** The account version a reservation is signed at, unless a case says otherwise. */
+const SIGNED_VERSION = 7n;
+
 function reservation(n: number, change: Partial<Reservation>): Reservation {
   return {
     orderHash: hashOf(n),
@@ -51,6 +54,7 @@ function reservation(n: number, change: Partial<Reservation>): Reservation {
     expiry: 1_796_176_559n,
     courierBlockAfterStop: null,
     handOffFinal: false,
+    version: SIGNED_VERSION,
     ...change,
   };
 }
@@ -174,7 +178,7 @@ describe('lots, the minimum fill and the line threshold', () => {
 });
 
 describe('reservations: counted until released, each once by its hash', () => {
-  const view = { headerNumber: 1_000n, finalTipTime: 1_796_176_000n };
+  const view = { headerNumber: 1_000n, finalTipTime: 1_796_176_000n, finalVersion: SIGNED_VERSION };
 
   it('a live, posting, stopping or unresolved quote is never released before its expiry', () => {
     for (const state of ['live', 'posting', 'stopping', 'unresolved'] as const) {
@@ -198,6 +202,14 @@ describe('reservations: counted until released, each once by its hash', () => {
   it('a stop answered with a hand-off: a header past the stop never releases it; only the Cross shown final does', () => {
     expect(isReleased(reservation(1, { state: 'handedOff', courierBlockAfterStop: 10n }), view)).toBe(false);
     expect(isReleased(reservation(1, { state: 'handedOff', handOffFinal: true }), view)).toBe(true);
+  });
+
+  it('any state is released once the version at the final tip is above the signed one; at it, or below it on a final tip read lower, not', () => {
+    for (const state of ['live', 'posting', 'stopping', 'unresolved', 'stopped', 'handedOff'] as const) {
+      expect(isReleased(reservation(1, { state }), { ...view, finalVersion: SIGNED_VERSION + 1n })).toBe(true);
+      expect(isReleased(reservation(1, { state }), view)).toBe(false);
+      expect(isReleased(reservation(1, { state }), { ...view, finalVersion: SIGNED_VERSION - 1n })).toBe(false);
+    }
   });
 
   it('what is left of a stake is the stake less its canonical fills, never below zero', () => {

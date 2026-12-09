@@ -18,7 +18,7 @@ import { asReservation, bookOf, decide, isOnMarket, isReplaced, lineOfStored, ma
 import { runReport, type Episodes } from './episodes.js';
 import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
-import { distinctLines, priceGame } from './markets.js';
+import { distinctLines, lineOfPrice, priceGame } from './markets.js';
 import type { BlockMark, ReadInput, ReadResult } from './reads.js';
 import { fillSettlement, marketKey, OUTCOME, type MarketAt } from './settle.js';
 
@@ -45,9 +45,10 @@ export interface PassDeps {
   out: { write(text: string): unknown };
 }
 
-/** A market's last priced numbers, with when the maker read them. */
+/** A market's last priced numbers, with its game and when the maker read them. */
 export interface PriceSeen {
-  price: MarketPrice;
+  gameId: bigint;
+  price: Extract<MarketPrice, { kind: 'priced' }>;
   readAtMs: number;
 }
 
@@ -72,7 +73,7 @@ export interface LoopMemory {
   tied: Map<bigint, boolean>;
   /** Each game's last feed earliest start, in seconds. */
   matchTimes: Map<bigint, bigint>;
-  /** Each market's last priced numbers, by game and market. */
+  /** Each market's last priced numbers, by game and market, while its game is on the open list. */
   prices: Map<string, PriceSeen>;
   /** Each market's refusals as last recorded, by game and market: recorded again only when they change. */
   refused: Map<string, string>;
@@ -260,6 +261,7 @@ class PassWork {
       finalSeen: s.finalSeen,
       trackedGames: [...new Set([...s.reservations.map((x) => x.gameId), ...fillsOpen.map((f) => f.fill.gameId)])],
       heldLines: distinctLines([...s.reservations.map(lineOfStored), ...fillsOpen.map((f) => lineOfFill(f.fill))]),
+      pricedLines: distinctLines([...this.#memory.prices.values()].map((seen) => lineOfPrice(this.#deps.set, seen.gameId, seen.price))),
       openFillBlocks: [...openBlocks.values()],
       identities: [...this.#memory.identities.values()],
       published,
@@ -439,7 +441,7 @@ class PassWork {
         if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
       }
     }
-    const view = { headerNumber: r.H.number, finalTipTime: r.finalTip.timestamp };
+    const view = { headerNumber: r.H.number, finalTipTime: r.finalTip.timestamp, finalVersion: r.cut.versionAtFinalTip };
     for (const c of this.#counted()) {
       if (isReleased(c, view) || (remaining(c) === 0n && c.state !== 'unresolved')) this.#drop(c.orderHash, c.expiry);
     }
@@ -550,17 +552,19 @@ class PassWork {
         continue;
       }
       for (const p of priceGame(o.answer, settings.marginBps)) {
-        if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { price: p, readAtMs });
+        if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { gameId: o.gameId, price: p, readAtMs });
         this.#recordRefusals(o.gameId, p);
       }
     }
     if (failed > 0) episodes.notWorking('feed', `${failed} odds reads failed`);
     else if (r.odds.length > 0) episodes.working('feed');
+    const open = new Set(r.cut.openGames.map((g) => g.gameId));
+    for (const [key, seen] of m.prices) if (!open.has(seen.gameId)) m.prices.delete(key);
     const out: ChosenGame[] = [];
     for (const open of r.cut.openGames) {
       const matchTime = m.matchTimes.get(open.gameId);
       if (m.tied.get(open.gameId) !== true || matchTime === undefined) continue;
-      const prices = MARKET_ORDER.map((k) => m.prices.get(`${open.gameId}:${k}`)?.price).filter((p): p is MarketPrice => p !== undefined);
+      const prices = MARKET_ORDER.map((k) => m.prices.get(`${open.gameId}:${k}`)?.price).filter((p): p is PriceSeen['price'] => p !== undefined);
       out.push({ gameId: open.gameId, start: open.start, matchTime, prices });
     }
     return out;

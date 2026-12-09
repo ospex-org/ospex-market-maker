@@ -35,7 +35,7 @@ const hashOf = (n: number): Hex => `0x${n.toString(16).padStart(64, '0')}`;
 const TRIP_BLOCK = { number: 5_000n, hash: hashOf(5_000) };
 
 function reservation(n: number, line: LineKey, side: SideIndex, change: Partial<Reservation> = {}): Reservation {
-  return { orderHash: hashOf(n), line, side, stake: DIME, filled: 0n, state: 'live', expiry: 1_796_176_559n, courierBlockAfterStop: null, handOffFinal: false, ...change };
+  return { orderHash: hashOf(n), line, side, stake: DIME, filled: 0n, state: 'live', expiry: 1_796_176_559n, courierBlockAfterStop: null, handOffFinal: false, version: 0n, ...change };
 }
 
 function book(line: LineKey, change: Partial<LineBook>): LineBook {

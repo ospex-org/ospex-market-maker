@@ -22,6 +22,9 @@ const FLOOR_AHEAD = 3_600n;
 /** The tick of the test's own orders on each line, crossed at its CROSSING tick. */
 const FLOOR_TICK = 204;
 const SPREAD_LINE = -35;
+/** A game served with the spread alone is quoted on its two sides. */
+const QUOTES_PER_SPREAD_GAME = 2;
+const FIVE_MINUTES_SECONDS = 300n;
 /** What a cent of the taker's fills of a quote at 204: 96 lots of 100. */
 const A_CENT_AT_204 = 9_600n;
 /** The headers of the test's own replay of a delayed post: JSON, from an address in the range kept for benchmarking. */
@@ -317,5 +320,46 @@ describe('a post delayed past a lost disk, on a rig of its own', () => {
     const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
     expect(signed.length).toBeGreaterThan(0);
     for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+  });
+});
+
+/** Deletes the records and restarts in `life`: held with nothing signed; the hand step, final, ends it once; the game's quotes signed at the new version are returned. */
+async function releasedIn(life: 'five-minutes' | 'start', game: GameFixture): Promise<EventLine[]> {
+  for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+  maker = await mr.restart(maker, { life });
+  await maker.pass();
+  await maker.pass();
+  expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+  expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+  expect(await mr.handStep(maker)).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+  await mr.rig.mine(1);
+  await maker.pass();
+  await maker.pass();
+  expect(mr.events(maker).filter((e) => e.kind === 'resumed')).toHaveLength(1);
+  const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 's_version', [mr.account]);
+  const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+  console.log(`# ${life}: ${JSON.stringify(signed.map((e) => [(e.order as { expiry: string }).expiry, (e.H as { time: string }).time]))}; the written start ${game.start}`);
+  expect(signed).toHaveLength(QUOTES_PER_SPREAD_GAME);
+  for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+  return signed;
+}
+
+describe("the hold's release in the five-minute and start-only modes, on a rig of its own", () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_each_mode');
+    maker = await openReleased(mr);
+  });
+
+  it('five minutes: the hand step, final, ends the hold, and the quotes go up at the new version, each expiring five minutes after its header', async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    for (const e of await releasedIn('five-minutes', game)) {
+      expect(BigInt((e.order as { expiry: string }).expiry)).toBe(BigInt((e.H as { time: string }).time) + FIVE_MINUTES_SECONDS);
+    }
+  });
+
+  it('the start only: the hand step, final, ends the hold, and the quotes go up at the new version, each expiring at the written start', async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    for (const e of await releasedIn('start', game)) expect(BigInt((e.order as { expiry: string }).expiry)).toBe(game.start);
   });
 });

@@ -140,7 +140,6 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     }).length;
   }
 
-  /** Drives the maker as `drive` says, then reads that side A got no signature, no post and no quote, and that B stands at 90,400. */
   async function nothingOnA(gameId: bigint, step: string, drive: () => Promise<void>): Promise<void> {
     const seen = mr.courier.seen.length;
     const lines = mr.events(maker).length;

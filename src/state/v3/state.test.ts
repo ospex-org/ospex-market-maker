@@ -81,6 +81,7 @@ function fullState(): MakerState {
         minFill: 0n,
         state: 'handedOff',
         courierBlockAfterStop: 81_234_570n,
+        handOffTx: hashOf(0xc1),
         handOffFinal: false,
       },
     ],

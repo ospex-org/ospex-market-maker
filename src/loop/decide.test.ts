@@ -91,6 +91,7 @@ const quote = (n: number, line: LineKey, side: 0 | 1, tick: number, state: Store
   minFill: 0n,
   state,
   courierBlockAfterStop: null,
+  handOffTx: null,
   handOffFinal: false,
 });
 

@@ -119,15 +119,52 @@ const DIME_LESS_A_CENT = DIME - A_CENT_AT_204;
 /** How far before a quote's expiry its renewal is driven: within one pass of it at the rig's tick, as the renewals above. */
 const BEFORE_EXPIRY = 1n;
 const LINE = -35;
+/** The spread's line after the first move, in tenths: MOVED's home line. */
+const MOVED_LINE = -40;
+/** The spread at −5 on both sides at −110: the second move. */
+const FURTHER = { ...MOVED, homeLine: -5, awayLine: 5 };
+const FURTHER_LINE = -50;
+/** B's dime at the trip, less the cent filled before the first move and the cent of the held Cross. */
+const DIME_LESS_TWO_CENTS = DIME - 2n * A_CENT_AT_204;
+/** How long a test looks for a request at the courier, in steps of `LOOK_MS`. */
+const LOOKS = 600;
+const LOOK_MS = 50;
 
 describe('the frozen budget on a same-market post, on a rig of its own: room that a fill on the other side frees is never added', () => {
+  let g: GameFixture;
+
   beforeAll(async () => {
     await mr.close();
     mr = await startMakerRig('mm_cap_frozen');
     maker = await openReleased(mr, { cap: CAP });
   });
 
-  const orderOf = (e: EventLine): { gameId?: unknown; positionType?: unknown; riskAmount?: unknown } => (e.order ?? {}) as { gameId?: unknown; positionType?: unknown; riskAmount?: unknown };
+  const orderOf = (e: EventLine): { gameId?: unknown; positionType?: unknown; riskAmount?: unknown; lineTicks?: unknown } =>
+    (e.order ?? {}) as { gameId?: unknown; positionType?: unknown; riskAmount?: unknown; lineTicks?: unknown };
+
+  const signedAt = (lines: readonly EventLine[]): Array<[number, bigint]> => lines.map((e) => [Number(orderOf(e).lineTicks), BigInt(String(orderOf(e).riskAmount))]);
+
+  async function listedOn(gameId: bigint): Promise<Array<[number, number, bigint]>> {
+    return (await own(gameId)).map((q) => [q.lineTicks, q.positionType, BigInt(q.remaining)]);
+  }
+
+  async function filledOn(gameId: bigint, lineTicks: number, side: 0 | 1, risk: bigint): Promise<void> {
+    for (let i = 0; i < LOOKS; i++) {
+      if ((await mr.position(gameId, mr.rig.addresses.spread, lineTicks, side)).risk === risk) return;
+      await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+    }
+    throw new Error(`Flow A's risk on line ${lineTicks} side ${side} never reached ${risk}`);
+  }
+
+  async function betState(hash: string, want: string): Promise<string> {
+    let state = '';
+    for (let i = 0; i < LOOKS; i++) {
+      state = String((await mr.record(hash)).state);
+      if (state === want) return state;
+      await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+    }
+    return state;
+  }
 
   function signedOn(from: number, gameId: bigint, side: 0 | 1): EventLine[] {
     return mr.events(maker).slice(from).filter((e) => e.kind === 'quoteSigned' && String(orderOf(e).gameId) === gameId.toString() && Number(orderOf(e).positionType) === side);
@@ -155,7 +192,7 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
 
   it("A filled whole trips the cap at 100,000 with B's 100,000 left; a cent of B frees 9,984 on A, 9,900 posted without the freeze, and A gets nothing through two passes, a clean restart and a renewal, while B keeps 90,400", async () => {
     const spread = mr.rig.addresses.spread;
-    const g = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    g = await mr.tiedGame({ odds: { moneyline: null, total: null } });
     await maker.pass();
     const first = await own(g.gameId);
     expect(first.map((q) => [q.positionType, q.oddsTick, BigInt(q.remaining)]).sort()).toEqual([
@@ -192,5 +229,62 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
       await maker.pass();
     });
     expect(signedOn(lines, g.gameId, 1).map((e) => BigInt(String(orderOf(e).riskAmount)))).toEqual([DIME_LESS_A_CENT]);
+  });
+
+  it("control, a replacement only after genuine release: the number moves, B's stop is answered with no hand-off; no replacement at the pass of the stop, and B's 90,400 at the new line at the next pass, while A gets nothing", async () => {
+    await mr.serve(g.key, { spread: MOVED });
+    const seen = mr.courier.seen.length;
+    const lines = mr.events(maker).length;
+    await maker.pass();
+    const stops = mr.events(maker).slice(lines).filter((e) => e.kind === 'stopAnswer');
+    console.log(`# the move's stops: ${JSON.stringify(stops.map((e) => [e.status, e.reason, e.handOff]))}`);
+    expect(stops.map((e) => [e.status, e.handOff])).toEqual([['stopped', null]]);
+    expect(signedOn(lines, g.gameId, 1)).toEqual([]);
+    expect(await listedOn(g.gameId)).toEqual([]);
+    await mr.rig.mine(1);
+    await maker.pass();
+    console.log(`# the pass after the stop: B signed ${JSON.stringify(signedAt(signedOn(lines, g.gameId, 1)).map(String))}`);
+    expect(signedOn(lines, g.gameId, 0)).toEqual([]);
+    expect(postsOn(seen, g.gameId, 0)).toBe(0);
+    expect(signedAt(signedOn(lines, g.gameId, 1))).toEqual([[MOVED_LINE, DIME_LESS_A_CENT]]);
+    expect(await listedOn(g.gameId)).toEqual([[MOVED_LINE, 1, DIME_LESS_A_CENT]]);
+  });
+
+  it("control, an unresolved hand-off kept across a moved key: a cent's Cross mined and not final when the number moves again, B's stop answered with its hand-off; nothing at the new line while the Cross's block is above F, then B's 80,800 once it is final, while A gets nothing", async () => {
+    const spread = mr.rig.addresses.spread;
+    const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    mr.stack.proxy.setFinal(below);
+    mr.finalAt(below);
+    const bet = await mr.take({ gameId: g.gameId, scorer: spread, lineTicks: MOVED_LINE, positionType: 0, oddsTick: CROSS_204, risk: CENT });
+    expect(bet.status).toBe(202);
+    await filledOn(g.gameId, MOVED_LINE, 1, A_CENT_AT_204);
+    expect(await betState(String(bet.body.orderHash), 'pending')).toBe('pending');
+    await mr.serve(g.key, { spread: FURTHER });
+    const seen = mr.courier.seen.length;
+    const lines = mr.events(maker).length;
+    await maker.pass();
+    const stops = mr.events(maker).slice(lines).filter((e) => e.kind === 'stopAnswer');
+    console.log(`# the second move's stops: ${JSON.stringify(stops.map((e) => [e.status, e.reason, e.handOff]))}`);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toMatchObject({ status: 'stopped', handOff: { txHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
+    for (let i = 0; i < 2; i++) {
+      await mr.rig.mine(1);
+      await maker.pass();
+    }
+    console.log(`# above F: signed ${JSON.stringify(signedAt(mr.events(maker).slice(lines).filter((e) => e.kind === 'quoteSigned')).map(String))}`);
+    expect(signedOn(lines, g.gameId, 0)).toEqual([]);
+    expect(signedOn(lines, g.gameId, 1)).toEqual([]);
+    expect(await listedOn(g.gameId)).toEqual([]);
+    mr.stack.proxy.setFinal(null);
+    mr.stack.proxy.finalFollows(0n);
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    expect(await betState(String(bet.body.orderHash), 'confirmed')).toBe('confirmed');
+    console.log(`# final: B signed ${JSON.stringify(signedAt(signedOn(lines, g.gameId, 1)).map(String))}`);
+    expect(signedOn(lines, g.gameId, 0)).toEqual([]);
+    expect(postsOn(seen, g.gameId, 0)).toBe(0);
+    expect(signedAt(signedOn(lines, g.gameId, 1))).toEqual([[FURTHER_LINE, DIME_LESS_TWO_CENTS]]);
+    expect(await listedOn(g.gameId)).toEqual([[FURTHER_LINE, 1, DIME_LESS_TWO_CENTS]]);
   });
 });

@@ -76,6 +76,8 @@ interface World {
   finalTip?: bigint;
   /** The hold's operation as the node answers for it at this cut. */
   handStep?: HandStepFacts | null;
+  /** The handed-off Crosses the node shows final at this cut. */
+  handOffsFinal?: Hex[];
   /** Tracked games off the open list, with their status at H. */
   offList?: Array<{ gameId: bigint; status: number }>;
   /** The settling markets' outcomes at the final tip. */
@@ -135,6 +137,7 @@ function readOf(passId: number, w: World): ReadResult {
     cursorNext: 1n,
     blocks: [],
     handStep: w.handStep ?? null,
+    handOffsFinal: w.handOffsFinal ?? [],
     outcomes: w.outcomes ?? [],
   };
 }
@@ -312,6 +315,10 @@ afterAll(() => {
 
 const refusedPost = (code: CourierCode): PostAnswer => ({ kind: 'refused', status: 422, code });
 
+/** A Cross a stop's hand-off names, and its bet: made up. */
+const CROSS_TX: Hex = `0x${'e'.repeat(64)}`;
+const CROSS_BET: Hex = `0x${'f'.repeat(64)}`;
+
 describe('a pass', () => {
   it('signs both sides of the spread at −115 and −105, at 199 and 208, a dime each, records both before the first post, and both go live', async () => {
     const r = rig();
@@ -435,6 +442,39 @@ describe('a pass', () => {
     expect(r.stopped.length).toBe(1);
     expect(r.state.reservations.map((x) => x.orderHash)).toEqual([home]);
     expect(r.count('event:quoteSigned')).toBe(2);
+  });
+
+  it("keeps a stop's handed-off quote counted, its Cross asked for at each read, while the node does not show the Cross final; releases it and signs on its side at the pass that does", async () => {
+    const r = rig();
+    await r.pass();
+    const [home, away] = r.state.reservations.map((x) => x.orderHash);
+    if (home === undefined || away === undefined) throw new Error('the first pass made no two quotes');
+    r.script.stops.push({
+      kind: 'answered',
+      status: 200,
+      results: [
+        { hash: home, status: 'stopped', handOff: { txHash: CROSS_TX, state: 'pending', bet: CROSS_BET, block: null } },
+        { hash: away, status: 'stopped', handOff: null },
+      ],
+    });
+    r.script.block = 1003n;
+    await r.pass({ H: 1001n, hTime: H_TIME + 30n, home: -120, away: 100 });
+    expect(r.state.reservations.map((x) => [x.orderHash, x.state, x.handOffTx])).toEqual([
+      [home, 'handedOff', CROSS_TX],
+      [away, 'stopped', null],
+    ]);
+    await r.pass({ H: 1003n, hTime: H_TIME + 34n, home: -120, away: 100 });
+    expect(r.inputs.at(-1)?.handOffTxs).toEqual([CROSS_TX]);
+    expect(r.states()).toEqual([
+      [199, 'handedOff'],
+      [213, 'live'],
+    ]);
+    await r.pass({ H: 1004n, hTime: H_TIME + 36n, home: -120, away: 100, handOffsFinal: [CROSS_TX] });
+    expect(r.states()).toEqual([
+      [213, 'live'],
+      [195, 'live'],
+    ]);
+    expect(r.state.reservations.map((x) => x.orderHash)).not.toContain(home);
   });
 
   it('signs nothing when the balance cannot cover a dime, writes the hold once, and signs once the balance covers it', async () => {

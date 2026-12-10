@@ -267,6 +267,7 @@ class PassWork {
       published,
       marginBps: this.#deps.settings.marginBps,
       holdTx: this.#operation?.kind === 'recorded' ? this.#operation.txHash : null,
+      handOffTxs: s.reservations.flatMap((x) => (x.state === 'handedOff' && x.handOffTx !== null ? [x.handOffTx] : [])),
       settling: this.#settling(),
     };
   }
@@ -441,6 +442,8 @@ class PassWork {
         if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
       }
     }
+    const final = new Set(r.handOffsFinal.map(lower));
+    for (const s of this.res) if (s.state === 'handedOff' && s.handOffTx !== null && final.has(lower(s.handOffTx))) this.#set(s.orderHash, { handOffFinal: true });
     const view = { headerNumber: r.H.number, finalTipTime: r.finalTip.timestamp, finalVersion: r.cut.versionAtFinalTip };
     for (const c of this.#counted()) {
       if (isReleased(c, view) || (remaining(c) === 0n && c.state !== 'unresolved')) this.#drop(c.orderHash, c.expiry);
@@ -679,7 +682,7 @@ class PassWork {
           continue;
         }
         const s = this.res.find((x) => lower(x.orderHash) === lower(result.hash));
-        this.#set(result.hash, { state: stateOfStop(result), courierBlockAfterStop: null });
+        this.#set(result.hash, { state: stateOfStop(result), courierBlockAfterStop: null, handOffTx: result.handOff === null ? null : result.handOff.txHash });
         if (s !== undefined) m.spent.set(lower(result.hash), s.expiry);
         answered += 1;
         this.#blockAfterAnswers = null;
@@ -826,6 +829,7 @@ class PassWork {
         minFill: order.minFill,
         state: 'posting',
         courierBlockAfterStop: null,
+        handOffTx: null,
         handOffFinal: false,
       };
       this.res.push(stored);

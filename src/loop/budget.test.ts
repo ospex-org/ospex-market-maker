@@ -32,7 +32,7 @@ const SET: BettingSet = {
 };
 
 const input = (passId: number): WorkerInput => ({
-  input: { passId, set: SET, account: addr, cursorNext: 1n, finalSeen: null, trackedGames: [], heldLines: [], pricedLines: [], openFillBlocks: [], identities: [], published: [], marginBps: 200, holdTx: null, settling: [] },
+  input: { passId, set: SET, account: addr, cursorNext: 1n, finalSeen: null, trackedGames: [], heldLines: [], pricedLines: [], openFillBlocks: [], identities: [], published: [], marginBps: 200, holdTx: null, handOffTxs: [], settling: [] },
   nodeUrl: 'https://made-up-node.invalid/made-up-key-not-real',
   feedUrl: 'https://made-up-feed.invalid/made-up-key-not-real',
 });

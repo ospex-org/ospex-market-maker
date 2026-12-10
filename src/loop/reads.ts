@@ -37,6 +37,8 @@ export interface ReadInput {
   marginBps: number;
   /** The hold's recorded transaction, read at this cut while the maker holds; null otherwise. */
   holdTx: Hex | null;
+  /** The Crosses that handed-off signatures' stops named, each read by its hash and its block judged against F's chain. */
+  handOffTxs: readonly Hex[];
   /** The markets of scored games with fills not yet settled: each one's outcome is read at the final tip. */
   settling: readonly MarketAt[];
   /** The open list's page size; the adapter's own unless a test asks for another. */
@@ -73,6 +75,8 @@ export interface ReadResult {
   blocks: BlockOnChain[];
   /** The hold's operation as the node answered for it at this cut, or null where none was asked. */
   handStep: HandStepFacts | null;
+  /** Of the Crosses asked for, those whose receipts are in a block on F's chain, at or under its tip. */
+  handOffsFinal: Hex[];
   /** Each settling market's outcome at the final tip, or null where the read gave none. */
   outcomes: OutcomeRead[];
 }
@@ -116,7 +120,10 @@ async function finalityOf(node: ChainNode, block: BlockRef, finalTip: BlockRef, 
   return w.kind === 'joined' ? { kind: 'final' } : { kind: 'offChain' };
 }
 
-/** The hold's recorded transaction read by its hash, and its block, where it has one, judged against F's chain. */
+/**
+ * A transaction read by its hash, the hold's recorded one or a Cross a stop's hand-off named, and its block, where it
+ * has one, judged against F's chain.
+ */
 export async function readHandFacts(node: ChainNode, set: BettingSet, account: Address, txHash: Hex, finalTip: BlockRef, known: readonly BlockRef[]): Promise<HandStepFacts> {
   const answer = await readHandStep(node, set, account, txHash);
   const finality = answer.kind === 'step' || answer.kind === 'failed' || answer.kind === 'noVersionLog' ? await finalityOf(node, answer.block, finalTip, known) : null;
@@ -130,8 +137,9 @@ export async function readHandFacts(node: ChainNode, set: BettingSet, account: A
  * cursor to H, and each held fill's block against H's chain. Any read that fails makes the whole phase incomplete:
  * nothing partial is returned. While the
  * maker holds, the hold's recorded transaction is read last, by its hash, and its block walked against F's chain; that
- * read failing is an answer about the operation, not an incomplete phase. A state with no fills read yet reads from the
- * deploy block.
+ * read failing is an answer about the operation, not an incomplete phase. Each handed-off signature's Cross is read the
+ * same way after it, and only one whose block is shown final is returned; a read that fails leaves it unreturned. A
+ * state with no fills read yet reads from the deploy block.
  */
 export async function readPhase(input: ReadInput, clients: ReadClients): Promise<ReadOutcome> {
   const { node, feed } = clients;
@@ -205,6 +213,11 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
   }
 
   const handStep = input.holdTx === null ? null : await readHandFacts(node, set, account, input.holdTx, joined.finalTip, known);
+  const handOffsFinal: Hex[] = [];
+  for (const tx of input.handOffTxs) {
+    const facts = await readHandFacts(node, set, account, tx, joined.finalTip, known);
+    if (facts.finality?.kind === 'final') handOffsFinal.push(tx);
+  }
   const outcomes = await readOutcomes(node, input.settling, joined.finalTip);
   if (outcomes.kind === 'incomplete') return outcomes;
 
@@ -226,6 +239,7 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
       cursorNext: fills.cursor.next,
       blocks,
       handStep,
+      handOffsFinal,
       outcomes: outcomes.outcomes,
     },
   };

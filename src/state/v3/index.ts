@@ -14,7 +14,7 @@ export const STATE_FILE = 'maker-state.json';
 export const STATE_FORMAT = 'ospex-mm-v3-state-1';
 
 /** The kinds a stored field can be: each is written as JSON one way and read back only that way. */
-export type FieldKind = 'big' | 'bigOrNull' | 'int' | 'hex' | 'address' | 'text' | 'textOrNull' | 'bool';
+export type FieldKind = 'big' | 'bigOrNull' | 'int' | 'hex' | 'hexOrNull' | 'address' | 'text' | 'textOrNull' | 'bool';
 type ValueOf<K extends FieldKind> = K extends 'big'
   ? bigint
   : K extends 'bigOrNull'
@@ -23,7 +23,9 @@ type ValueOf<K extends FieldKind> = K extends 'big'
       ? number
       : K extends 'hex'
         ? Hex
-        : K extends 'address'
+        : K extends 'hexOrNull'
+          ? Hex | null
+          : K extends 'address'
           ? Address
           : K extends 'text'
             ? string
@@ -74,6 +76,7 @@ const RESERVATION_SPEC = {
   minFill: 'big',
   state: 'text',
   courierBlockAfterStop: 'bigOrNull',
+  handOffTx: 'hexOrNull',
   handOffFinal: 'bool',
 } as const satisfies Spec;
 
@@ -132,9 +135,10 @@ function decodeField(kind: FieldKind, raw: unknown): { ok: true; value: unknown 
   const fail = (why: string): { ok: false; why: string } => ({ ok: false, why });
   if (kind === 'bigOrNull' && raw === null) return { ok: true, value: null };
   if (kind === 'textOrNull' && raw === null) return { ok: true, value: null };
+  if (kind === 'hexOrNull' && raw === null) return { ok: true, value: null };
   if (kind === 'big' || kind === 'bigOrNull') return typeof raw === 'string' && DECIMAL.test(raw) ? { ok: true, value: BigInt(raw) } : fail('not a decimal string');
   if (kind === 'int') return typeof raw === 'number' && Number.isSafeInteger(raw) ? { ok: true, value: raw } : fail('not a whole number');
-  if (kind === 'hex') return typeof raw === 'string' && isHex(raw, { strict: true }) ? { ok: true, value: raw } : fail('not hex');
+  if (kind === 'hex' || kind === 'hexOrNull') return typeof raw === 'string' && isHex(raw, { strict: true }) ? { ok: true, value: raw } : fail('not hex');
   if (kind === 'address') return typeof raw === 'string' && isAddress(raw, { strict: false }) ? { ok: true, value: getAddress(raw) } : fail('not an address');
   if (kind === 'bool') return typeof raw === 'boolean' ? { ok: true, value: raw } : fail('not true or false');
   return typeof raw === 'string' ? { ok: true, value: raw } : fail('not text');

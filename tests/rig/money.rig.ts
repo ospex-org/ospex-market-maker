@@ -4,6 +4,10 @@
 // and (side A's risk − side B's profit), and pulls only what that exceeds what it already holds. So two quotes of
 // 100,000 on one market need 100,000, and a fill on one side lowers the other side's need.
 
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { pad, toEventSelector, type Abi, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -16,6 +20,12 @@ const RESERVE = 50_000n;
 /** The rig's game creation fee. */
 const CREATION_FEE = 1_000_000n;
 const SKIPPED = toEventSelector('OrderSkipped(bytes32,address,bytes32,uint8)');
+/** What the test takes from Flow A's coin in place of a night's fees: enough to put it under the need and the reserve. */
+const NIGHT_FEES = 1_000n;
+/** A second game's spread and total, a dime a side, netted: what it adds to the need. */
+const SECOND_NEED = 200_000n;
+/** A report command of the test's own: it writes the kind and the line it is given to the file named, one JSON list a line. */
+const RECORD_REPORT = "require('node:fs').appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + '\\n')";
 
 let mr: MakerRig;
 
@@ -44,8 +54,62 @@ async function setApproval(amount: bigint): Promise<void> {
   await mr.rig.write(mr.rig.accounts.maker, coin().to, coin().abi, 'approve', [mr.rig.addresses.positions, amount]);
 }
 
+/** The report command's lines, each the kind and the line it was given, from the test's file; none before its first. */
+function readReports(file: string): string[][] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l !== '')
+    .map((l) => JSON.parse(l) as string[]);
+}
+
 function held(maker: MakerOnRig, hold: string): EventLine[] {
   return mr.events(maker).filter((e) => e.kind === 'held' && e.hold === hold && e.state === 'held');
+}
+
+/** What is left of Flow A's quote on a game's spread side, from the book. */
+async function remaining(gameId: bigint, side: 0 | 1): Promise<bigint> {
+  return BigInt((await mr.book(gameId)).find((q) => q.positionType === side && q.account.toLowerCase() === mr.account.toLowerCase())?.remaining ?? '0');
+}
+
+/** One cent bet against Flow A's quote on `side`, at most `lots` of it; the bettor takes the other side at 196. Flow A's coin after it goes to `lowest`. */
+async function cross(lowest: bigint[], gameId: bigint, side: 0 | 1, lots = 96n): Promise<void> {
+  const risk = ((lots * 104n + 99n) / 100n) * 100n;
+  const r = await mr.takeFinal({ gameId, scorer: mr.rig.addresses.spread, lineTicks: -35, positionType: side === 0 ? 1 : 0, oddsTick: CROSS_204, risk: risk > CENT ? CENT : risk });
+  expect(r.state).toBe('confirmed');
+  lowest.push(await balanceOf(mr.account));
+}
+
+/** Flow A's quote on `side` filled whole, a cent at a time. */
+async function whole(lowest: bigint[], gameId: bigint, side: 0 | 1): Promise<void> {
+  while ((await remaining(gameId, side)) > 0n) await cross(lowest, gameId, side);
+}
+
+/**
+ * The first order, the worst for the balance: every home side whole, then every away side. At the third home side
+ * the contract holds the three lines' whole need, 300,000, and the wallet holds the reserve exactly.
+ */
+async function worstFirst(lowest: bigint[], gameIds: readonly bigint[]): Promise<void> {
+  for (const g of gameIds) await whole(lowest, g, 0);
+  expect(await balanceOf(mr.account)).toBe(RESERVE);
+  for (const g of gameIds) await whole(lowest, g, 1);
+}
+
+/** The second order: the sides in turn, a cent each, until both are whole. */
+async function inTurn(lowest: bigint[], gameId: bigint): Promise<void> {
+  while ((await remaining(gameId, 0)) > 0n || (await remaining(gameId, 1)) > 0n) {
+    if ((await remaining(gameId, 0)) > 0n) await cross(lowest, gameId, 0);
+    if ((await remaining(gameId, 1)) > 0n) await cross(lowest, gameId, 1);
+  }
+}
+
+/** The third: half the home side (a pull), the away side whole (pay-backs, then positive pulls), the home side's rest. */
+async function halfThenWhole(lowest: bigint[], gameId: bigint): Promise<void> {
+  for (let i = 0; i < 5; i++) await cross(lowest, gameId, 0);
+  await cross(lowest, gameId, 0, 20n);
+  expect(await mr.position(gameId, mr.rig.addresses.spread, -35, 0)).toEqual({ risk: 50_000n, profit: 52_000n });
+  await whole(lowest, gameId, 1);
+  await whole(lowest, gameId, 0);
 }
 
 describe('the balance and the approval', () => {
@@ -62,6 +126,40 @@ describe('the balance and the approval', () => {
     const book = await mr.book(second.gameId);
     expect(book).toEqual([]);
     expect(held(maker, 'balance').at(-1)).toMatchObject({ need: '300000', reserve: '50000', balance: '250000' });
+  });
+
+  it("the coin taken under the need and the reserve while the quotes stand, as a night's fees would: the next game's line is not signed, the balance hold is recorded once and reported through the report command once, however many passes; the coin back: released, reported once, and the line quoted", async () => {
+    const reports = join(mkdtempSync(join(tmpdir(), 'mm-money-reports-')), 'reports.txt');
+    const game = await mr.tiedGame({ odds: { moneyline: null } });
+    await setWallet(200_000n + RESERVE);
+    const maker = await openReleased(mr, { reserve: '0.05', reportCommand: [process.execPath, '-e', RECORD_REPORT, reports] });
+    expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toHaveLength(2);
+    const atStart = readReports(reports);
+    expect(atStart.map(([kind]) => kind)).toEqual(['held', 'resumed']);
+
+    const second = await mr.tiedGame({ odds: { moneyline: null } });
+    await setWallet(200_000n + RESERVE - NIGHT_FEES);
+    await maker.pass();
+    await mr.rig.mine(1);
+    await maker.pass();
+    const whileHeld = readReports(reports).slice(atStart.length);
+    const heldLines = held(maker, 'balance');
+    expect(await mr.book(second.gameId)).toEqual([]);
+    expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toHaveLength(2);
+
+    await mr.rig.write(mr.rig.accounts.stranger, coin().to, coin().abi, 'transfer', [mr.account, SECOND_NEED + NIGHT_FEES]);
+    await maker.pass();
+    const reported = mr.events(maker).filter((e) => e.kind === 'reported').slice(atStart.length);
+    const afterStart = readReports(reports).slice(atStart.length);
+    console.log(`# the hold: ${JSON.stringify(heldLines)}; the report command's lines at the start ${JSON.stringify(atStart)}, while held ${JSON.stringify(whileHeld)}, at the end ${JSON.stringify(afterStart)}; reported ${JSON.stringify(reported)}`);
+    expect(heldLines).toEqual([expect.objectContaining({ hold: 'balance', key: 'account', reserve: RESERVE.toString(), balance: (200_000n + RESERVE - NIGHT_FEES).toString() })]);
+    expect(whileHeld).toEqual([['held', 'balance: account']]);
+    expect(afterStart).toEqual([
+      ['held', 'balance: account'],
+      ['released', 'balance: account'],
+    ]);
+    expect(reported).toEqual([expect.objectContaining({ report: 'held', status: 0 }), expect.objectContaining({ report: 'released', status: 0 })]);
+    expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.spread)).toHaveLength(2);
   });
 
   it('one unit under the need: the first line is signed, the second is not, and the hold records the need, the reserve and the balance', async () => {
@@ -127,7 +225,6 @@ describe('the balance and the approval', () => {
     await setWallet(200_000n + CREATION_FEE);
     const maker = await openReleased(mr);
     expect(held(maker, 'balance')).toEqual([]);
-    // Flow A's own key makes a game and pays its fee: the money leaves between two passes.
     await mr.rig.write(mr.rig.accounts.maker, coin().to, coin().abi, 'approve', [mr.rig.addresses.games, CREATION_FEE]);
     const date = (await mr.rig.time()) + 86_400n;
     await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.games, mr.rig.abis.OspexGames as Abi, 'createGame', ['nba', 'Fee Home', 'Fee Away', date, [{ seat: 3, id: 'never-served' }], CREATION_FEE]);
@@ -148,45 +245,14 @@ describe('the balance and the approval', () => {
       [-35, 1, 204],
     ]);
     const lowest: bigint[] = [];
-    const remaining = async (gameId: bigint, side: 0 | 1): Promise<bigint> => BigInt((await mr.book(gameId)).find((q) => q.positionType === side && q.account.toLowerCase() === mr.account.toLowerCase())?.remaining ?? '0');
-    // One cent bet against Flow A's quote on `side`, at most `lots` of it; the bettor takes the other side at 196.
-    const cross = async (gameId: bigint, side: 0 | 1, lots = 96n): Promise<void> => {
-      const risk = ((lots * 104n + 99n) / 100n) * 100n;
-      const r = await mr.takeFinal({ gameId, scorer: spread, lineTicks: -35, positionType: side === 0 ? 1 : 0, oddsTick: CROSS_204, risk: risk > CENT ? CENT : risk });
-      expect(r.state).toBe('confirmed');
-      lowest.push(await balanceOf(mr.account));
-    };
-    const whole = async (gameId: bigint, side: 0 | 1): Promise<void> => {
-      while ((await remaining(gameId, side)) > 0n) await cross(gameId, side);
-    };
-    const [g1, g2, g3] = games as [(typeof games)[0], (typeof games)[0], (typeof games)[0]];
-
-
-    // The first order, the worst for the balance: every home side whole, then every away side. At the third home
-    // side the contract holds the three lines' whole need, 300,000, and the wallet holds the reserve exactly.
-    await whole(g1.gameId, 0);
-    await whole(g2.gameId, 0);
-    await whole(g3.gameId, 0);
-    expect(await balanceOf(mr.account)).toBe(RESERVE);
-    await whole(g1.gameId, 1);
-    await whole(g2.gameId, 1);
-    await whole(g3.gameId, 1);
+    await worstFirst(lowest, games.map((g) => g.gameId));
 
     await mr.rig.write(mr.rig.accounts.deployer, coin().to, coin().abi, 'mint', [mr.account, 200_000n]);
     const [g4, g5] = [await mr.tiedGame({ odds: { moneyline: null, total: null } }), await mr.tiedGame({ odds: { moneyline: null, total: null } })];
     await maker.pass();
     for (const g of [g4, g5]) expect(ownOn(mr, await mr.book(g.gameId), spread)).toHaveLength(2);
-    // The second order: the sides in turn, a cent each, until both are whole.
-    while ((await remaining(g4.gameId, 0)) > 0n || (await remaining(g4.gameId, 1)) > 0n) {
-      if ((await remaining(g4.gameId, 0)) > 0n) await cross(g4.gameId, 0);
-      if ((await remaining(g4.gameId, 1)) > 0n) await cross(g4.gameId, 1);
-    }
-    // The third: half the home side (a pull), the away side whole (pay-backs, then positive pulls), the home side's rest.
-    for (let i = 0; i < 5; i++) await cross(g5.gameId, 0);
-    await cross(g5.gameId, 0, 20n);
-    expect(await mr.position(g5.gameId, spread, -35, 0)).toEqual({ risk: 50_000n, profit: 52_000n });
-    await whole(g5.gameId, 1);
-    await whole(g5.gameId, 0);
+    await inTurn(lowest, g4.gameId);
+    await halfThenWhole(lowest, g5.gameId);
     games.push(g4, g5);
 
 

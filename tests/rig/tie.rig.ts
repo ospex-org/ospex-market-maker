@@ -26,6 +26,8 @@ const REPORT = { score: 2, void: 3 } as const;
 const RELEASE = 'release';
 /** The day-30 clock, counted from a game's date. */
 const DAY_30_CLOCK = 30n * DAY;
+/** What a cent taken at 196 against Flow A's 204 moves: Flow A's 9,600 at risk, and the taker's 9,984. */
+const CENT_TOOK: Coins = { maker: 9_600n, taker: 9_984n };
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -62,14 +64,17 @@ function linesFor(gameId: bigint, kind?: string): EventLine[] {
 
 /**
  * A quoted spread game, a cent filled against Flow A's home quote, then scored 104 to 97 or voided `past` after its
- * start, or released by a stranger `past` after its day-30 clock; the maker's lines for it after the end.
+ * start, or released by a stranger `past` after its day-30 clock; the maker's lines for it after the end, and what the
+ * cent took from Flow A's coin and from the taker's.
  */
-async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[] }> {
+async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[]; took: Coins }> {
   const game = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 20n * MINUTE });
   await maker.pass();
   expect(linesFor(game.gameId, 'quoteSigned')).toHaveLength(2);
+  const before = await coins();
   const fill = await mr.takeFinal({ gameId: game.gameId, scorer: mr.rig.addresses.spread, lineTicks: -35, positionType: 1, oddsTick: CROSS_204, risk: CENT });
   expect(fill.state).toBe('confirmed');
+  const filled = await coins();
   await maker.pass();
   if (kind === RELEASE) {
     await mr.rig.increaseTime(game.date + DAY_30_CLOCK - (await mr.rig.time()) + past);
@@ -84,7 +89,26 @@ async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Pro
   const at = mr.events(maker).length;
   await maker.pass();
   await maker.pass();
-  return { game, after: mr.events(maker).slice(at).filter((e) => e.gameId === game.gameId.toString()) };
+  return { game, after: mr.events(maker).slice(at).filter((e) => e.gameId === game.gameId.toString()), took: { maker: before.maker - filled.maker, taker: before.taker - filled.taker } };
+}
+
+/** Flow A's coin and the taker's. */
+interface Coins {
+  maker: bigint;
+  taker: bigint;
+}
+
+async function coins(): Promise<Coins> {
+  const of = (who: Address): Promise<bigint> => mr.rig.read<bigint>(mr.rig.addresses.coin, mr.rig.abis.TestCoin as Abi, 'balanceOf', [who]);
+  return { maker: await of(mr.account), taker: await of(mr.rig.accounts.taker.address) };
+}
+
+/** A game's spread market at the helper's line settled, and each side's position claimed for its account by a stranger's hand. */
+async function settleAndClaim(gameId: bigint): Promise<void> {
+  const marketId = await mr.rig.read<bigint>(mr.rig.addresses.markets, mr.rig.abis.OspexMarkets as Abi, 'getMarketId', [gameId, mr.rig.addresses.spread, -35]);
+  await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.markets, mr.rig.abis.OspexMarkets as Abi, 'settleMarket', [marketId]);
+  await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.positions, mr.rig.abis.OspexPositions as Abi, 'claimPositionFor', [marketId, mr.account, 0]);
+  await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.positions, mr.rig.abis.OspexPositions as Abi, 'claimPositionFor', [marketId, mr.rig.accounts.taker.address, 1]);
 }
 
 const SIX: Array<[string, number, number, number]> = [
@@ -278,6 +302,25 @@ describe('the games it quotes', () => {
     const ended = after.filter((e) => e.kind === 'gameEnded');
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ status: GAME_STATUS.released, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.void, net: '0' })] });
+  });
+
+  it('a cent filled against Flow A’s home quote: Flow A’s coin falls 9,600 and the taker’s 9,984, as the fill line holds them, and the line names the quote, whose own line holds the fair chance and the feed reading; the game voided, the market settled and both positions claimed by hand: each coin back where it was before the cent, as the record’s Void and net of 0 say', async () => {
+    const { game, after, took } = await endedAfterACent(REPORT.void, DAY + MINUTE);
+    const fill = linesFor(game.gameId, 'fill');
+    const signed = linesFor(game.gameId, 'quoteSigned').find((e) => (e.order as { positionType: number }).positionType === 0);
+    const ended = after.filter((e) => e.kind === 'gameEnded');
+    const settled = await coins();
+    await settleAndClaim(game.gameId);
+    const claimed = await coins();
+    console.log(`# the cent took ${JSON.stringify(took, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))}; the fill line ${JSON.stringify(fill)}; the quote's fair ${JSON.stringify(signed?.fair)}, served ${JSON.stringify(signed?.served)}; the claims gave ${claimed.maker - settled.maker} and ${claimed.taker - settled.taker}`);
+    expect(took).toEqual(CENT_TOOK);
+    expect(fill).toHaveLength(1);
+    expect(fill[0]).toMatchObject({ orderHash: signed?.orderHash, positionType: 0, makerRisk: CENT_TOOK.maker.toString(), takerRisk: CENT_TOOK.taker.toString() });
+    expect(signed?.fair).toMatchObject({ n: expect.any(String), d: expect.any(String) });
+    expect(signed?.served).toBeDefined();
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ status: GAME_STATUS.voided, fills: [expect.objectContaining({ outcome: OUTCOME.void, result: 'void', net: '0' })] });
+    expect({ maker: claimed.maker - settled.maker, taker: claimed.taker - settled.taker }).toEqual(CENT_TOOK);
   });
 
   it("a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters", async () => {

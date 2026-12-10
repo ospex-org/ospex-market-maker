@@ -7,7 +7,7 @@ import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { packNonce, splitNonce } from '@ospex/rules';
-import { toFunctionSelector, type Abi, type Hex } from 'viem';
+import { toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { OWN_GRANT } from '../../src/loop/limits.js';
@@ -554,5 +554,146 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     const releasedAt = lines.findIndex((e) => e.kind === 'holdOperationEnded');
     expect(releasedAt).toBeGreaterThan(-1);
     expect(lines.findIndex((e) => e.kind === 'quoteSigned')).toBeGreaterThan(releasedAt);
+  });
+});
+
+/** How far behind the head the final block is held while a cancel's block must stay above it. */
+const ABOVE_F_LAG = 5n;
+/** Seconds the surviving branch's next block is moved, so that it is another block at the dropped one's number. */
+const OTHER_BLOCK_SECONDS = 9n;
+
+/** A transaction, its receipt and its block's header as one branch of the chain gave them. */
+interface BranchAnswers {
+  tx: unknown;
+  receipt: { blockHash: string; blockNumber: Hex };
+  header: unknown;
+}
+
+/** The maker's node answers for a transaction and its block from `branch`, whatever the chain holds; returns the undo. */
+function servedFrom(branch: BranchAnswers, txHash: Hex): () => void {
+  const base = mr.node.rules;
+  const want = txHash.toLowerCase();
+  const block = branch.receipt.blockHash.toLowerCase();
+  mr.node.rules = {
+    ...base,
+    intercept: async (c) => {
+      const first = String(c.params[0] ?? '').toLowerCase();
+      if (c.method === 'eth_getTransactionReceipt' && first === want) return { result: branch.receipt };
+      if (c.method === 'eth_getTransactionByHash' && first === want) return { result: branch.tx };
+      if (c.method === 'eth_getBlockByHash' && first === block) return { result: branch.header };
+      return base.intercept?.(c);
+    },
+  };
+  return () => {
+    mr.node.rules = base;
+  };
+}
+
+const versionOfSigned = (e: EventLine): bigint => splitNonce(BigInt((e.order as { nonce: string }).nonce)).version;
+
+/** The hold ended once, its release record before the first signature, and q1 skipped as cancelled. */
+async function releasedOnce(q1: QuoteOnBook): Promise<EventLine[]> {
+  const lines = mr.events(maker);
+  expect(lines.filter((e) => e.kind === 'resumed')).toHaveLength(1);
+  const releasedAt = lines.findIndex((e) => e.kind === 'holdOperationEnded');
+  expect(releasedAt).toBeGreaterThan(-1);
+  expect(lines.findIndex((e) => e.kind === 'quoteSigned')).toBeGreaterThan(releasedAt);
+  const skipped = await probe(q1, (await mr.rig.time()) + 1n);
+  expect(skipped.filled).toBe(false);
+  expect((skipped as { reason: string }).reason).toMatch(/NothingFilled/);
+  return lines;
+}
+
+describe('the hold across a reorganised chain, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_reorg');
+    maker = await openReleased(mr, { life: 'ten-minutes' });
+  });
+
+  it("an orphaned receipt: the hand step's cancel mined in a block the chain drops before it is final; that receipt served from the dropped branch, which does not hold F: still held; not included again: still held, and the hand step refuses a second operation; the same transaction included again on the surviving branch, final there, ends the hold", async () => {
+    const q1 = await lostQ1();
+    await lose('ten-minutes');
+    await maker.pass();
+    await maker.pass();
+    mr.finalLag(ABOVE_F_LAG);
+    const snap = (await mr.rig.rpc('evm_snapshot', [])) as string;
+    const sendsFrom = mr.node.forwarded.length;
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    if (step.kind !== 'sent') return;
+    const raw = mr.node.forwarded.slice(sendsFrom).find((c) => c.method === 'eth_sendRawTransaction')?.params[0];
+    if (typeof raw !== 'string') throw new Error('the hand step sent no raw transaction through the node');
+    const receipt = (await mr.rig.rpc('eth_getTransactionReceipt', [step.txHash])) as BranchAnswers['receipt'];
+    const dropped: BranchAnswers = { receipt, tx: await mr.rig.rpc('eth_getTransactionByHash', [step.txHash]), header: await mr.rig.rpc('eth_getBlockByHash', [receipt.blockHash, false]) };
+    await mr.rig.mine(1);
+    await maker.pass();
+    expect(released()).toEqual([]);
+    await mr.rig.rpc('evm_revert', [snap]);
+    await mr.rig.increaseTime(OTHER_BLOCK_SECONDS);
+    await mr.rig.mine(Number(ABOVE_F_LAG) + 2);
+    expect(await mr.rig.rpc('eth_getTransactionReceipt', [step.txHash])).toBeNull();
+    mr.finalLag(0n);
+    const unserve = servedFrom(dropped, step.txHash);
+    await maker.pass();
+    await maker.pass();
+    unserve();
+    console.log(`# the receipt on the dropped branch: ${JSON.stringify(mr.events(maker).filter((e) => e.kind === 'holdOperationRead').slice(-1))}`);
+    expect(released()).toEqual([]);
+    await maker.pass();
+    await maker.pass();
+    console.log(`# not included again: ${JSON.stringify(mr.events(maker).filter((e) => e.kind === 'holdOperationRead').slice(-1))}`);
+    expect(released()).toEqual([]);
+    expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
+    await mr.rig.rpc('eth_sendRawTransaction', [raw]);
+    expect(await blockOf(step.txHash)).toBeGreaterThan(BigInt(receipt.blockNumber));
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    await releasedOnce(q1);
+  });
+
+  it("the same parent, E and E′: a cancel in E sets w while E stays above F, and the lost instance signs nothing at w; E dropped and the records lost; the restart's hand step lands in E′, another child of the same parent, sets w again and ends the hold; the first signature at w follows the release, and a Cross fills only the new quote", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const q1 = (await ownQuotes([game])).find((q) => q.positionType === 0);
+    if (q1 === undefined) throw new Error('the lost instance listed no q1');
+    const v = await versionNow();
+    mr.finalLag(ABOVE_F_LAG);
+    const parent = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    const snap = (await mr.rig.rpc('evm_snapshot', [])) as string;
+    await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+    const w = await versionNow();
+    expect(w).toBeGreaterThan(v);
+    const e = (await mr.rig.rpc('eth_getBlockByNumber', [toHex(parent + 1n), false])) as { hash: string; timestamp: Hex };
+    await maker.pass();
+    await maker.pass();
+    const lostAtW = mr.events(maker).filter((x) => x.kind === 'quoteSigned' && versionOfSigned(x) === w);
+    console.log(`# the lost instance with E above F: ${lostAtW.length} signatures at w`);
+    expect(lostAtW).toEqual([]);
+    await mr.rig.rpc('evm_revert', [snap]);
+    await mr.rig.rpc('evm_setNextBlockTimestamp', [toHex(BigInt(e.timestamp) + OTHER_BLOCK_SECONDS)]);
+    await lose('ten-minutes');
+    await maker.pass();
+    await maker.pass();
+    expect(released()).toEqual([]);
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    if (step.kind !== 'sent') return;
+    const ePrime = (await mr.rig.rpc('eth_getTransactionReceipt', [step.txHash])) as BranchAnswers['receipt'];
+    expect(BigInt(ePrime.blockNumber)).toBe(parent + 1n);
+    expect(ePrime.blockHash).not.toBe(e.hash);
+    expect(await versionNow()).toBe(w);
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const lines = await releasedOnce(q1);
+    const atW = lines.filter((x) => x.kind === 'quoteSigned' && versionOfSigned(x) === w);
+    expect(atW.length).toBeGreaterThan(0);
+    const fresh = (await ownQuotes([game])).find((q) => q.positionType === 0);
+    if (fresh === undefined) throw new Error('no new quote at w on the first side');
+    expect(fresh.orderHash).not.toBe(q1.orderHash);
+    expect(await probe(fresh, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
   });
 });

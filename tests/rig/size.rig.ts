@@ -6,9 +6,11 @@
 import { getAddress, type Address, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { MIN_ODDS_TICK } from '../../src/pricing/constants.js';
 import { loadState, saveState } from '../../src/state/v3/index.js';
 import { receiptOnceMined } from './chain.js';
-import { CENT, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import type { FeedOdds } from './feed.js';
+import { CENT, DAY, START_BEFORE_DATE, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bet crossing a quote at 204 risks 104 a lot; its highest crossing tick is 196: (204 − 100)(196 − 100) = 9,984 ≤ 10,000. */
 const CROSS_204 = 196;
@@ -250,5 +252,91 @@ describe('a reorganised fill, on a rig of its own', () => {
     await mr.rig.mine(1);
     await maker.pass();
     expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
+  });
+});
+
+/** How far past the maker's header the courier's block is when it answers the first pass's one post. */
+const COURIER_AHEAD_BLOCKS = 5;
+/** The courier's path for a quote's post. */
+const POST_PATH = '/v1/orders';
+/** A moneyline whose away price lies past the highest tick: only the home side is priced, at the lowest tick, so a pass on it signs and posts one quote. */
+const ONE_SIDED: NonNullable<FeedOdds['moneyline']> = { market: 'moneyline', homeOddsAmerican: -20_000, awayOddsAmerican: 10_000, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
+
+/** One pass: its report, its record lines, the line numbers of its signatures, and the record's length as each of its posts reached the courier. */
+interface PassLines {
+  report: unknown;
+  lines: EventLine[];
+  signedAt: number[];
+  postedAt: number[];
+}
+
+describe('the header order on a fresh line, on a rig of its own', () => {
+  const posted: number[] = [];
+  const order = (e: EventLine): { gameId: string; positionType: number; oddsTick: number } => e.order as { gameId: string; positionType: number; oddsTick: number };
+  const headerOf = (e: EventLine): string => (e.H as { number: string }).number;
+
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_size_order');
+    maker = await openReleased(mr);
+    mr.courier.beforeForward = (method, path) => {
+      if (method === 'POST' && path === POST_PATH) posted.push(mr.events(maker).length);
+      return Promise.resolve();
+    };
+  });
+
+  async function passLines(): Promise<PassLines> {
+    const from = mr.events(maker).length;
+    const report = await maker.pass();
+    const lines = mr.events(maker).slice(from);
+    return { report, lines, signedAt: lines.flatMap((e, i) => (e.kind === 'quoteSigned' ? [from + i] : [])), postedAt: posted.filter((n) => n >= from) };
+  }
+
+  function counted(): Array<[string, string]> {
+    const loaded = loadState(maker.stateDir);
+    if (loaded.kind !== 'state') throw new Error(`the state in ${maker.stateDir} is ${loaded.kind}`);
+    return loaded.state.reservations.map((r) => [r.orderHash.toLowerCase(), r.state]);
+  }
+
+  it("a pass posts one quote, answered from a courier block five past the maker's header; the node held behind that block while a game with room, money and a new hash becomes tied: the pass incomplete and recorded, nothing signed, every counted quote still counted; once the node reaches the block, the game's two quotes are signed; in each pass every signature before the first post", async () => {
+    const fresh = { home: 'Denver Nuggets', away: 'Utah Jazz', key: 'm-mm_size_order-fresh' };
+    const date = (await mr.rig.time()) + DAY;
+    const freshId = await mr.makeGame({ home: fresh.home, away: fresh.away, date, hints: [{ seat: 3, id: fresh.key }], start: date - START_BEFORE_DATE });
+    const first = await mr.tiedGame({ home: 'Milwaukee Bucks', away: 'Boston Celtics', odds: { spread: null, total: null, moneyline: ONE_SIDED } });
+    const nodeAt = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    const ahead = nodeAt + BigInt(COURIER_AHEAD_BLOCKS);
+    mr.holdNodeAt(nodeAt);
+    try {
+      await mr.rig.mine(COURIER_AHEAD_BLOCKS);
+      const one = await passLines();
+      const signed = one.lines.filter((e) => e.kind === 'quoteSigned');
+      const answers = one.lines.filter((e) => e.kind === 'postAnswer');
+      console.log(`# the first pass: signed ${JSON.stringify(signed.map((e) => [order(e).gameId, order(e).positionType, order(e).oddsTick, headerOf(e), e.courierBlock]))}; answered ${JSON.stringify(answers.map((e) => [e.answer, e.state, e.receivedBlock]))}; signatures at lines ${JSON.stringify(one.signedAt)}, posts at ${JSON.stringify(one.postedAt)}`);
+      expect(signed.map((e) => [order(e).gameId, order(e).positionType, order(e).oddsTick, headerOf(e)])).toEqual([[first.gameId.toString(), 0, MIN_ODDS_TICK, nodeAt.toString()]]);
+      expect(answers.map((e) => [e.answer, (e.receivedBlock as { number: string }).number])).toEqual([['admitted', ahead.toString()]]);
+      expect(one.postedAt).toHaveLength(1);
+      expect(one.signedAt.filter((n) => n >= Math.min(...one.postedAt))).toEqual([]);
+      const before = counted();
+      expect(before).toHaveLength(1);
+
+      await mr.makeRow({ key: fresh.key, home: fresh.home, away: fresh.away, date, odds: { moneyline: null, total: null } });
+      const behind = await passLines();
+      const recorded = behind.lines.filter((e) => e.kind === 'notWorking');
+      console.log(`# the node behind the courier's block: ${JSON.stringify(behind.report)}; recorded ${JSON.stringify(recorded.map((e) => [e.what, e.state, e.detail]))}`);
+      expect(behind.report).toMatchObject({ kind: 'incomplete', detail: 'the header is behind' });
+      expect(recorded.map((e) => [e.what, e.state, e.detail])).toEqual([['chain', 'not working', `the header ${nodeAt} is behind the last header ${nodeAt} or the courier's block ${ahead}`]]);
+      expect(behind.signedAt).toEqual([]);
+      expect(behind.postedAt).toEqual([]);
+      expect(counted()).toEqual(before);
+    } finally {
+      mr.holdNodeAt(null);
+    }
+    const past = await passLines();
+    const freshSigned = past.lines.filter((e) => e.kind === 'quoteSigned' && order(e).gameId === freshId.toString());
+    console.log(`# the node at the courier's block: the new game signed ${JSON.stringify(freshSigned.map((e) => [order(e).positionType, headerOf(e)]))}; signatures at lines ${JSON.stringify(past.signedAt)}, posts at ${JSON.stringify(past.postedAt)}`);
+    expect(freshSigned.map((e) => order(e).positionType).sort((a, b) => a - b)).toEqual([0, 1]);
+    expect(freshSigned.filter((e) => BigInt(headerOf(e)) < ahead)).toEqual([]);
+    expect(past.postedAt.length).toBeGreaterThan(0);
+    expect(past.signedAt.filter((n) => n >= Math.min(...past.postedAt))).toEqual([]);
   });
 });

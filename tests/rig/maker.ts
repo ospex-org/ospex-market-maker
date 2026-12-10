@@ -31,12 +31,12 @@ const MAKER_INDEX = 2;
 /** The games set's creation fee on the rig (the courier's rig terms). */
 const CREATION_FEE = 1_000_000n;
 const ZERO: Address = '0x0000000000000000000000000000000000000000';
-/** A day, in seconds: a game's date is this far past the chain's time unless a case says otherwise. */
 /** The rig's chain. */
 const CHAIN_ID = 31337;
-const DAY = 86_400n;
+/** A day, in seconds: a game's date is this far past the chain's time unless a case says otherwise. */
+export const DAY = 86_400n;
 /** A written start this many seconds before the row's primary start: inside the hour's band. */
-const START_BEFORE_DATE = 600n;
+export const START_BEFORE_DATE = 600n;
 /** The report kind that writes a game's start. */
 const REPORT_START = 1;
 /** One cent of the coin, which has six places: the matching contract's cap on a taking stake. */

@@ -214,8 +214,6 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     await maker.pass();
     await maker.pass();
     const posted = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/orders' ? [mr.courier.bodies[i] as { order: { gameId: string } }] : []));
-    const signedHere = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
-    for (const e of signedHere) expect(old.has(String(e.orderHash).toLowerCase())).toBe(false);
     expect(posted.filter((b) => b.order.gameId === game.gameId.toString())).toEqual([]);
     expect((await mr.book(game.gameId)).filter(mine)).toEqual([]);
     mr.holdNodeAt(null);
@@ -225,6 +223,9 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     const fresh = (await mr.book(game.gameId)).filter(mine);
     expect(fresh).toHaveLength(2);
     for (const q of fresh) expect(old.has(q.orderHash.toLowerCase())).toBe(false);
+    const signedHere = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+    expect(signedHere.length).toBeGreaterThan(0);
+    for (const e of signedHere) expect(old.has(String(e.orderHash).toLowerCase())).toBe(false);
   });
 
   it("the life's mode: at the start, a quote signed two hours before its start and stopped at the courier still fills an hour later; at ten minutes, the same quote is skipped once its ten minutes end", async () => {

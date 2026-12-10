@@ -80,6 +80,7 @@ describe("the maker's stops", () => {
     expect(bodies.length).toBeGreaterThan(0);
     for (const b of bodies) {
       expect(Object.keys(b).sort()).toEqual(['account', 'orderHashes', 'signature']);
+      expect((b.orderHashes as string[]).length).toBeGreaterThan(0);
       for (const h of b.orderHashes as string[]) {
         const record = await mr.record(h);
         expect(String((record.order as { account: string }).account).toLowerCase()).toBe(mr.account.toLowerCase());

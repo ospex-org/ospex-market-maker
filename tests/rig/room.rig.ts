@@ -62,6 +62,7 @@ async function filled(gameId: bigint): Promise<bigint> {
 
 /** Waits until the maker's records since `from` hold a stop's answer for every hash given. */
 async function stopsAnswered(m: MakerOnRig, from: number, hashes: readonly string[]): Promise<void> {
+  expect(hashes.length).toBeGreaterThan(0);
   for (let i = 0; i < 600; i++) {
     const answered = new Set(mr.events(m).slice(from).filter((e) => e.kind === 'stopAnswer').map((e) => String(e.hash).toLowerCase()));
     if (hashes.every((h) => answered.has(h.toLowerCase()))) return;

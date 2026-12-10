@@ -49,7 +49,9 @@ describe('the cap', () => {
     expect(await own(game.gameId)).toHaveLength(2);
     while ((await matched(game.gameId)) < CAP_UNITS) await cent(game.gameId, 0);
     const atTrip = await matched(game.gameId);
-    residual = (await own(game.gameId)).reduce((sum, q) => sum + BigInt(q.remaining), 0n);
+    const atTripBook = await own(game.gameId);
+    expect(atTripBook.length).toBeGreaterThan(0);
+    residual = atTripBook.reduce((sum, q) => sum + BigInt(q.remaining), 0n);
     await maker.pass();
     const caps = mr.events(maker).filter((e) => e.kind === 'capHeld');
     expect(caps).toHaveLength(1);
@@ -89,7 +91,9 @@ describe('the cap', () => {
     await cent(game.gameId, 1);
     await maker.pass();
     await maker.pass();
-    const after = (await own(game.gameId)).reduce((sum, q) => sum + BigInt(q.remaining), 0n);
+    const afterBook = await own(game.gameId);
+    expect(afterBook.length).toBeGreaterThan(0);
+    const after = afterBook.reduce((sum, q) => sum + BigInt(q.remaining), 0n);
     expect(after).toBeLessThanOrEqual(before - 9_600n);
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();

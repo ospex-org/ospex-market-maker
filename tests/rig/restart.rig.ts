@@ -331,7 +331,7 @@ describe('a post delayed past a lost disk, on a rig of its own', () => {
 });
 
 /** Deletes the records and restarts in `life`: held with nothing signed; the hand step, final, ends it once; the game's quotes signed at the new version are returned. */
-async function releasedIn(life: 'five-minutes' | 'start', game: GameFixture): Promise<EventLine[]> {
+async function releasedIn(life: 'ten-minutes' | 'five-minutes' | 'start', game: GameFixture): Promise<EventLine[]> {
   for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
   maker = await mr.restart(maker, { life });
   await maker.pass();
@@ -351,7 +351,7 @@ async function releasedIn(life: 'five-minutes' | 'start', game: GameFixture): Pr
   return signed;
 }
 
-describe("the hold's release in the five-minute and start-only modes, on a rig of its own", () => {
+describe("the hold's release in the five-minute and start-only modes, and with the box's clock an hour ahead, on a rig of its own", () => {
   beforeAll(async () => {
     await mr.close();
     mr = await startMakerRig('mm_restart_each_mode');
@@ -368,6 +368,23 @@ describe("the hold's release in the five-minute and start-only modes, on a rig o
   it('the start only: the hand step, final, ends the hold, and the quotes go up at the new version, each expiring at the written start', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
     for (const e of await releasedIn('start', game)) expect(BigInt((e.order as { expiry: string }).expiry)).toBe(game.start);
+  });
+
+  it("the box's clock an hour ahead of the chain, ten minutes: the hand step, final, ends the hold, and the quotes go up at the new version, each signed an hour or more past its header's time and expiring ten minutes after it", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(Number(((await mr.rig.time()) + HOUR) * 1000n));
+    try {
+      const signed = await releasedIn('ten-minutes', game);
+      console.log(`# the clock an hour ahead: ${JSON.stringify(signed.map((e) => [e.at, (e.H as { time: string }).time]))}`);
+      for (const e of signed) {
+        const header = BigInt((e.H as { time: string }).time);
+        expect(BigInt(Math.floor(Date.parse(e.at) / 1000))).toBeGreaterThanOrEqual(header + HOUR);
+        expect(BigInt((e.order as { expiry: string }).expiry)).toBe(header + TEN_MINUTES_SECONDS);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -435,6 +435,15 @@ export async function startMakerRig(prefix: string, options: { hooked?: boolean 
   return mr;
 }
 
+/** A proxy answers a call with `answer`'s word where it gives one, else as its rules already do; returns the undo. */
+export function intercepting(node: Proxy, answer: (c: RpcCall) => Record<string, unknown> | undefined): () => void {
+  const base = node.rules;
+  node.rules = { ...base, intercept: async (c) => answer(c) ?? base.intercept?.(c) };
+  return () => {
+    node.rules = base;
+  };
+}
+
 /** A maker opened on the rig and taken through its first start's hold: the pass that holds, the hand step, final. */
 export async function openReleased(mr: MakerRig, overrides: Record<string, unknown> = {}): Promise<MakerOnRig> {
   const maker = await mr.open(overrides);

@@ -17,8 +17,7 @@ import { OWN_GRANT } from '../../src/loop/limits.js';
 import { loadState, type StoredReservation } from '../../src/state/v3/index.js';
 import { receiptOnceMined, type RawReceipt } from './chain.js';
 import type { RigAccount } from './courier.js';
-import { CENT, MOVED, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
-import type { RpcCall } from './proxy.js';
+import { CENT, MOVED, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
 const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
@@ -593,20 +592,11 @@ interface BranchAnswers {
   header: unknown;
 }
 
-/** The maker's node answers a call with `answer`'s word where it gives one, else as its rules already do; returns the undo. */
-function intercepting(answer: (c: RpcCall) => Record<string, unknown> | undefined): () => void {
-  const base = mr.node.rules;
-  mr.node.rules = { ...base, intercept: async (c) => answer(c) ?? base.intercept?.(c) };
-  return () => {
-    mr.node.rules = base;
-  };
-}
-
 /** The maker's node answers for a transaction and its block from `branch`, whatever the chain holds; returns the undo. */
 function servedFrom(branch: BranchAnswers, txHash: Hex): () => void {
   const want = txHash.toLowerCase();
   const block = branch.receipt.blockHash.toLowerCase();
-  return intercepting((c) => {
+  return intercepting(mr.node, (c) => {
     const first = String(c.params[0] ?? '').toLowerCase();
     if (c.method === 'eth_getTransactionReceipt' && first === want) return { result: branch.receipt };
     if (c.method === 'eth_getTransactionByHash' && first === want) return { result: branch.tx };
@@ -769,7 +759,7 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     await lose('ten-minutes');
     await maker.pass();
     const withheld: string[] = [];
-    const release = intercepting((call) => {
+    const release = intercepting(mr.node, (call) => {
       if (call.method !== 'eth_sendRawTransaction') return undefined;
       withheld.push(String(call.params[0]));
       return { error: { code: -32000, message: 'withheld by the test' } };

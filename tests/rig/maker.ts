@@ -207,7 +207,6 @@ export async function startMakerRig(prefix: string, options: { hooked?: boolean 
     return { 'x-forwarded-for': `198.19.${1 + Math.floor(n / 250)}.${1 + (n % 250)}` };
   };
 
-  // The maker's node: `finalized` and, while held, `latest` and the block number answered by the test.
   let final: { kind: 'lag'; lag: bigint } | { kind: 'at'; number: bigint } = { kind: 'lag', lag: 0n };
   let heldAt: bigint | null = null;
   let headerOnly = false;

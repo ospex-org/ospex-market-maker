@@ -226,7 +226,7 @@ describe('the games it quotes', () => {
   it("one side's price null, or between −100 and +100: that market not quoted and recorded raw; the game's other markets quoted", async () => {
     const base = { market: 'moneyline' as const, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
     const fifty = await mr.tiedGame({ odds: { moneyline: { ...base, homeOddsAmerican: 50, awayOddsAmerican: -120 } } });
-    const none = await mr.tiedGame({ odds: { moneyline: { ...base, homeOddsAmerican: -150, awayOddsAmerican: null as unknown as number } } });
+    const none = await mr.tiedGame({ odds: { moneyline: { ...base, homeOddsAmerican: -150, awayOddsAmerican: null } } });
     await maker.pass();
     expect(await quotesOf(fifty.gameId)).toEqual(SIX.filter((q) => q[0] !== 'moneyline'));
     expect(await quotesOf(none.gameId)).toEqual(SIX.filter((q) => q[0] !== 'moneyline'));

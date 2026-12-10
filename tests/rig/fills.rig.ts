@@ -51,8 +51,14 @@ async function census(): Promise<Array<{ transactionHash: string; logIndex: numb
     logIndex: Number(BigInt(l.logIndex)),
     blockNumber: BigInt(l.blockNumber),
     orderHash: String(l.topics[1]).toLowerCase(),
-    args: decodeEventLog({ abi, data: l.data, topics: l.topics as [Hex, ...Hex[]] }).args as unknown as Record<string, unknown>,
+    args: namedArgs(decodeEventLog({ abi, data: l.data, topics: l.topics as [Hex, ...Hex[]] }).args),
   }));
+}
+
+/** A decoded log's arguments by name; refused if the decoder gave them without names. */
+function namedArgs(args: unknown): Record<string, unknown> {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new Error(`OrderMatched decoded without named arguments: ${String(args)}`);
+  return Object.fromEntries(Object.entries(args));
 }
 
 function table(): FillRow[] {

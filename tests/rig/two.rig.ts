@@ -13,6 +13,17 @@ import { MOVED, openReleased, ownOn, startMakerRig, type EventLine, type GameFix
 const PAST_LIFE = 601n;
 /** A tick long enough for an ordinary pass to end inside it, so the loop waits there for a block past the stop. */
 const LONG_TICK = 20;
+/** The courier's path for a quote's post. */
+const POST_PATH = '/v1/orders';
+/** The courier's status for a post it admits, and for one its budget holds. */
+const ADMITTED = 201;
+const TOO_MANY = 429;
+/** The courier's answer when an account's posting budget is spent, in the shape its own budget gives. */
+const BUDGET_HELD = { error: "The account's posting budget is spent; try again after the seconds given.", code: 'RATE_LIMIT_EXCEEDED', budget: 'account', retryAfterSeconds: 30 };
+/** Two games, a spread each, a quote a side: the posts of one pass. */
+const POSTS_A_PASS = 4;
+/** A game whose start comes before the default game's: its date this many seconds from now, not a day. */
+const SOONER_START = 7_200n;
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -269,6 +280,56 @@ describe('never two numbers up at once', () => {
     for (const s of stopped) expect(s).toMatchObject({ ended: 'stopped' });
     expect(Math.max(...stopped.map((s) => Date.parse(String(s.endedAt))))).toBeLessThanOrEqual(Math.min(...posted.map((p) => Date.parse(String(p.receivedAt)))));
     expect(ownOn(mr, book, mr.rig.addresses.spread)).toEqual([
+      [-35, 0, 204],
+      [-35, 1, 204],
+    ]);
+  });
+});
+
+describe("the courier's budget, on a rig of its own", () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_two_budget');
+    maker = await openReleased(mr);
+  });
+
+  it("every post of a pass answered 429 for the account's budget: one held record for the episode, nothing on the book; held again the next pass, no second record; once the budget refills after its seconds, every quote goes up, the game with the soonest start first each time", async () => {
+    const later = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const sooner = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: SOONER_START });
+    const ours = new Set([later.gameId.toString(), sooner.gameId.toString()]);
+    const lines = mr.events(maker).length;
+    const postedGames = (from: number): string[] =>
+      mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === POST_PATH ? [String((mr.courier.bodies[i] as { order: { gameId: string } }).order.gameId)] : [])).filter((g) => ours.has(g));
+    const heldRecords = (): EventLine[] => eventsSince(lines).filter((e) => e.kind === 'held' && e.hold === 'budget');
+    const held = async (): Promise<string[]> => {
+      for (let i = 0; i < POSTS_A_PASS; i++) mr.courier.once('POST', POST_PATH, { answer: { status: TOO_MANY, body: BUDGET_HELD } });
+      const from = mr.courier.seen.length;
+      await maker.pass();
+      return postedGames(from);
+    };
+    const first = await held();
+    expect(heldRecords()).toHaveLength(1);
+    expect(heldRecords()[0]).toMatchObject({ hold: 'budget', key: 'account', state: 'held', retryAfterSeconds: BUDGET_HELD.retryAfterSeconds });
+    expect([...(await mr.book(sooner.gameId)), ...(await mr.book(later.gameId))]).toEqual([]);
+    await mr.rig.mine(1);
+    const second = await held();
+    expect(heldRecords()).toHaveLength(1);
+    await mr.rig.increaseTime(BigInt(BUDGET_HELD.retryAfterSeconds));
+    await mr.rig.mine(1);
+    const from = mr.courier.seen.length;
+    await maker.pass();
+    const third = postedGames(from);
+    const answers = mr.courier.seen.slice(from).filter((s) => s.method === 'POST' && s.path === POST_PATH).map((s) => s.status);
+    console.log(`# the games posted, pass by pass: ${JSON.stringify([first, second, third])}; the third pass's answers ${JSON.stringify(answers)}; budget records ${heldRecords().length}`);
+    const soonestFirst = [sooner.gameId.toString(), sooner.gameId.toString(), later.gameId.toString(), later.gameId.toString()];
+    expect([first, second, third]).toEqual([soonestFirst, soonestFirst, soonestFirst]);
+    expect(answers).toEqual(Array.from({ length: POSTS_A_PASS }, () => ADMITTED));
+    expect(heldRecords()).toHaveLength(1);
+    expect(ownOn(mr, await mr.book(sooner.gameId), mr.rig.addresses.spread)).toEqual([
+      [-35, 0, 204],
+      [-35, 1, 204],
+    ]);
+    expect(ownOn(mr, await mr.book(later.gameId), mr.rig.addresses.spread)).toEqual([
       [-35, 0, 204],
       [-35, 1, 204],
     ]);

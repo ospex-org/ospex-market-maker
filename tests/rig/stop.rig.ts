@@ -3,8 +3,8 @@
 // and just after it answers, with nothing else sent between. The stop route is also driven by the test, with an
 // order's signature in a stop's place and with the controls beside it.
 
-import { signStop } from '@ospex/rules';
-import type { Hex } from 'viem';
+import { signStop, stopDigest } from '@ospex/rules';
+import { recoverAddress, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { databasePool, rigSigner } from './courier.js';
@@ -13,6 +13,10 @@ import { MOVED, openReleased, startMakerRig, type MakerOnRig, type MakerRig } fr
 const OTHER_CHAIN = 1;
 const CHAIN_ID = 31337;
 const FREE_ANSWERS = ['stopped', 'already stopped'];
+/** The courier's words when the signer it recovers is neither the account nor an agent of it, live or former, at the block it read. */
+const NOT_THE_ACCOUNTS = "is not the account's over this stop message under the courier's domain, and not its live agent's";
+/** A hash the courier holds no order of: one byte repeated. */
+const NOT_HELD: Hex = `0x${'ab'.repeat(32)}`;
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -110,4 +114,47 @@ describe("the maker's stops", () => {
     const again = await postStop(typed);
     expect((again.body.results as Array<{ status: string }>).map((r) => r.status)).toEqual(['already stopped']);
   });
+
+  it("an order's signature offered as a stop, the chain readable: it recovers an address that is not Flow A's, the courier refuses it BAD_SIGNATURE as neither the account's nor an agent's, and writes no stop message and no stop; beside it, Flow A's stop for another account and Flow A's stop under another relay's domain are refused the same way, and Flow A's own stop of a hash the courier does not hold is refused UNKNOWN_ORDER with no stop written", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const q = (await mr.book(game.gameId)).find((x) => x.account.toLowerCase() === mr.account.toLowerCase());
+    if (q === undefined) throw new Error('no quote of Flow A');
+    const hashes: Hex[] = [q.orderHash];
+    const relay = mr.rig.addresses.relay;
+    const stranger = mr.rig.accounts.stranger.address;
+    const signer = rigSigner(mr.rig.accounts.maker);
+    const orderSignature = String((await mr.record(q.orderHash)).signature) as Hex;
+    const recovered = await recoverAddress({ hash: stopDigest(mr.account, hashes, CHAIN_ID, relay), signature: orderSignature });
+    const before = await written([...hashes, NOT_HELD]);
+
+    const asOrder = await postStop({ account: mr.account, orderHashes: hashes, signature: orderSignature });
+    const otherAccount = await postStop({ account: stranger, orderHashes: hashes, signature: await signStop(stranger, hashes, CHAIN_ID, relay, signer) });
+    const otherDomain = await postStop({ account: mr.account, orderHashes: hashes, signature: await signStop(mr.account, hashes, CHAIN_ID, mr.rig.addresses.otherRelay, signer) });
+    const refusals = [asOrder, otherAccount, otherDomain];
+    console.log(`# the order's signature as a stop recovers ${recovered}; the refusals ${JSON.stringify(refusals.map((r) => [r.status, r.body]))}`);
+    expect(recovered.toLowerCase()).not.toBe(mr.account.toLowerCase());
+    expect(refusals.map((r) => [r.status, r.body.code])).toEqual([
+      [422, 'BAD_SIGNATURE'],
+      [422, 'BAD_SIGNATURE'],
+      [422, 'BAD_SIGNATURE'],
+    ]);
+    expect(refusals.filter((r) => !JSON.stringify(r.body).includes(NOT_THE_ACCOUNTS))).toEqual([]);
+    expect(await written([...hashes, NOT_HELD])).toEqual(before);
+    expect((await mr.record(q.orderHash)).ended).toBeNull();
+
+    const unknown = await postStop({ account: mr.account, orderHashes: [NOT_HELD], signature: await signStop(mr.account, [NOT_HELD], CHAIN_ID, relay, signer) });
+    console.log(`# Flow A's stop of a hash the courier does not hold: ${unknown.status} ${JSON.stringify(unknown.body)}`);
+    expect(unknown.status).toBe(200);
+    expect(unknown.body.results).toMatchObject([{ orderHash: NOT_HELD, code: 'UNKNOWN_ORDER' }]);
+    expect((await written([...hashes, NOT_HELD])).stops).toBe(before.stops);
+    expect((await mr.record(q.orderHash)).ended).toBeNull();
+  });
 });
+
+/** The courier's stop messages, every account's, and its stop rows for the hashes given. */
+async function written(hashes: readonly Hex[]): Promise<{ messages: number; stops: number }> {
+  const messages = await pool.query('SELECT count(*)::int AS n FROM stop_messages');
+  const stops = await pool.query('SELECT count(*)::int AS n FROM stops WHERE hash = ANY($1)', [hashes.map((h) => h.toLowerCase())]);
+  return { messages: Number((messages.rows[0] as { n: number }).n), stops: Number((stops.rows[0] as { n: number }).n) };
+}

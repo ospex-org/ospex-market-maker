@@ -69,7 +69,9 @@ describe('the cap', () => {
 
   it('after the trip each standing quote is listed again after its acknowledged replacement, at ten and at twenty minutes, and Flow A never stands for more than the frozen residual less what has filled since', async () => {
     for (const minutes of [1n, 2n]) {
-      const expiry = (await own(game.gameId)).reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
+      const onBook = await own(game.gameId);
+      expect(onBook.length).toBeGreaterThan(0);
+      const expiry = onBook.reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
       await mr.rig.increaseTime(expiry - (await mr.rig.time()) - 1n);
       await mr.rig.mine(1);
       await maker.pass();
@@ -225,7 +227,9 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     });
     const lines = mr.events(maker).length;
     await nothingOnA(g.gameId, 'the renewal of B', async () => {
-      const expiry = (await own(g.gameId)).reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
+      const onBook = await own(g.gameId);
+      expect(onBook.length).toBeGreaterThan(0);
+      const expiry = onBook.reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
       await mr.rig.increaseTime(expiry - (await mr.rig.time()) - BEFORE_EXPIRY);
       await mr.rig.mine(1);
       await maker.pass();

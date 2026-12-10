@@ -2,13 +2,15 @@
 // read with the contract's compiled interface, never the maker's; the month's table is read back from the maker's state
 // folder and compared with it. The cases share one rig and run in order: the hour of passes comes first, before any game.
 
-import { decodeEventLog, encodeEventTopics, pad, type Abi, type Hex } from 'viem';
+import { decodeEventLog, encodeEventTopics, encodeFunctionData, pad, type Abi, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { GAME_STATUS } from '../../src/chain/abi.js';
 import { monthOf, readV3Summary, type FillRow } from '../../src/cli/v3/summary.js';
-import { OUTCOME } from '../../src/loop/settle.js';
+import { OUTCOME, SCORER_ABI } from '../../src/loop/settle.js';
 import type { MakerState } from '../../src/state/v3/index.js';
-import { CENT, MOVED, openReleased, startMakerRig, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { receiptOnceMined } from './chain.js';
+import { CENT, DAY, MOVED, openReleased, startMakerRig, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 const CROSS_204 = 196;
 const MINUTE = 60n;
@@ -16,6 +18,15 @@ const HOUR = 3_600n;
 const SCORE_KIND = 2;
 const SCORE_READINGS = [1, 2, 3, 4].map((seat) => ({ seat, kind: 2, homeScore: 104, awayScore: 97 }));
 const ORDER_FIELDS = 10;
+/** The report kind that voids a game, and four readings that answered without a final, so no two finals agree. */
+const VOID_KIND = 3;
+const NO_FINAL_READINGS = [1, 2, 3, 4].map((seat) => ({ seat, kind: 1, homeScore: 0, awayScore: 0 }));
+/** Past the written start, the time a void is sent at: beyond the rig's void window and inside the day-30 clock. */
+const VOID_AFTER = 2n * DAY;
+/** The day-30 clock from a game's date, from which anyone may release it. */
+const RELEASE_AFTER = 30n * DAY;
+/** An outcome read's call data, past its 0x, through the game's word: the selector's 8 digits and the game id's 64. */
+const OUTCOME_CALL_THROUGH_GAME = 2 + 8 + 64;
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -186,4 +197,87 @@ describe('nothing per tick; every fill recorded', () => {
     await maker.pass();
     expect((await mr.book(game.gameId)).filter(mine)).toHaveLength(2);
   });
+
+  it('a block removed and its transaction included again: the month’s table holds one canonical row for the fill, and keeps the orphan’s row, marked as in a dropped block', async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const q = (await mr.book(game.gameId)).find((x) => mine(x) && x.positionType === 0);
+    if (q === undefined) throw new Error('no home quote of Flow A');
+    mr.finalAt(await head());
+    const snap = (await mr.rig.rpc('evm_snapshot', [])) as string;
+    const cross = await mr.crossOld(q.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT });
+    if (!cross.filled) throw new Error(`the cent: ${cross.reason}`);
+    const tx = cross.hash.toLowerCase();
+    const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [cross.hash])) as Hex;
+    const dropped = (await receiptOnceMined(mr.rig, cross.hash)).blockHash.toLowerCase();
+    await maker.pass();
+    await mr.rig.rpc('evm_revert', [snap]);
+    await mr.rig.mine(1);
+    await mr.rig.rpc('eth_sendRawTransaction', [raw]);
+    const again = (await receiptOnceMined(mr.rig, cross.hash)).blockHash.toLowerCase();
+    expect(again).not.toBe(dropped);
+    await maker.pass();
+    await maker.pass();
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    const rows = table().filter((r) => String(r.fields.transactionHash).toLowerCase() === tx);
+    const onChain = (await census()).filter((f) => f.transactionHash === tx);
+    console.log(`# the fill's rows: ${JSON.stringify(rows.map((r) => [r.identity, r.canonical, r.final, r.repeats]))}; on chain ${onChain.length} at ${onChain.map((f) => f.blockNumber).join(', ')}`);
+    expect(onChain).toHaveLength(1);
+    expect(rows.map((r) => [r.identity.split(':')[0], r.canonical])).toEqual([
+      [dropped, false],
+      [again, true],
+    ]);
+    expect(rowFor(rows.filter((r) => r.canonical), onChain[0] as (typeof onChain)[0])).toHaveLength(1);
+  });
+
+  it('a voided game and a released game, each with a fill of Flow A: each fill’s settlement in the month’s table is Void with zero net, and no outcome is read for either game', async () => {
+    const voided = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const released = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    await cent(voided.gameId);
+    await cent(released.gameId);
+    await maker.pass();
+    await mr.rig.increaseTime(voided.start + VOID_AFTER - (await mr.rig.time()));
+    await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.reporter, mr.rig.abis.MockReporter as Abi, 'send', [
+      { gameId: voided.gameId, kind: VOID_KIND, start: 0n, homeScore: 0, awayScore: 0, readings: NO_FINAL_READINGS, payout: mr.rig.accounts.creator.address },
+    ]);
+    await mr.rig.increaseTime(released.date + RELEASE_AFTER - (await mr.rig.time()));
+    await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.games, mr.rig.abis.OspexGames as Abi, 'release', [released.gameId]);
+    await mr.rig.mine(1);
+    const from = mr.node.forwarded.length;
+    const lines = mr.events(maker).length;
+    await maker.pass();
+    await maker.pass();
+    const ended = mr.events(maker).slice(lines).filter((e) => e.kind === 'gameEnded');
+    const onChain = await census();
+    const rows = table();
+    const settled = (g: GameFixture): unknown[] => onChain.filter((f) => f.args.gameId === g.gameId).flatMap((f) => rowFor(rows, f).map((r) => r.settlement));
+    const voidedRows = settled(voided);
+    const releasedRows = settled(released);
+    const scored = onChain.find((f) => rowFor(rows, f)[0]?.settlement?.outcome === OUTCOME.home);
+    if (scored === undefined) throw new Error('no fill settled on an outcome before these games');
+    const scoredGame = BigInt(String(scored.args.gameId));
+    const scoredReads = outcomeReads(0, scoredGame);
+    console.log(`# ended: ${JSON.stringify(ended.map((e) => [e.gameId, e.status, e.fills]))}; outcome reads of the scored game ${scoredGame}: ${scoredReads.length}; of these two since their ends: ${outcomeReads(from, voided.gameId).length + outcomeReads(from, released.gameId).length}`);
+    expect(scoredReads.length).toBeGreaterThan(0);
+    expect(ended.map((e) => [e.gameId, e.status])).toEqual([
+      [voided.gameId.toString(), GAME_STATUS.voided],
+      [released.gameId.toString(), GAME_STATUS.released],
+    ]);
+    const asVoid = { outcome: OUTCOME.void, result: 'void', net: '0' };
+    expect([voidedRows, releasedRows]).toEqual([[asVoid], [asVoid]]);
+    expect([...outcomeReads(from, voided.gameId), ...outcomeReads(from, released.gameId)]).toEqual([]);
+  });
 });
+
+/** The calls the maker's node forwarded from the one numbered `from` that read a market's outcome for the game given. */
+function outcomeReads(from: number, gameId: bigint): string[] {
+  const call = encodeFunctionData({ abi: SCORER_ABI, functionName: 'outcomeOf', args: [gameId, 0] });
+  const needle = call.slice(2, OUTCOME_CALL_THROUGH_GAME).toLowerCase();
+  return mr.node.forwarded.slice(from).flatMap((c) => {
+    const text = JSON.stringify(c.params).toLowerCase();
+    return text.includes(needle) ? [text] : [];
+  });
+}

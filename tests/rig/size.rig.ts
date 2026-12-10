@@ -3,10 +3,12 @@
 // bet crossing it risks t − 100 to win 100. The size S and the limit D are both 100,000 (a dime). The chain's
 // positions are read from the positions contract; the book from the courier over HTTP.
 
-import { getAddress, type Address } from 'viem';
+import { getAddress, type Address, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { CENT, startMakerRig, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { loadState } from '../../src/state/v3/index.js';
+import { receiptOnceMined } from './chain.js';
+import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bet crossing a quote at 204 risks 104 a lot; its highest crossing tick is 196: (204 − 100)(196 − 100) = 9,984 ≤ 10,000. */
 const CROSS_204 = 196;
@@ -103,5 +105,83 @@ describe('the size and the directional limit', () => {
     expect(celticsOnChain.risk).toBe(128_500n);
     expect(bucksOnChain.profit).toBe(28_500n);
     expect(celticsOnChain.risk - bucksOnChain.profit).toBe(100_000n);
+  });
+});
+
+/** The cents a test's Crosses take from the Bucks quote before the Celtics cent: 96,000 of its risk, 4,000 left standing. */
+const BUCKS_CENTS = 10;
+const BUCKS_RISK_BEFORE = 96_000n;
+const BUCKS_LEFT = 4_000n;
+/** The directional limit D, and what a cent of Celtics at 204 frees once it is final: 9,984 of profit, in lots of 100. */
+const LIMIT = 100_000n;
+const FREED_LOTS = 9_900n;
+
+/** Each fill line of one transaction in the maker's state, as its block's hash and whether it is canonical. */
+function fillsOf(tx: Hex): Array<[string, boolean]> {
+  const loaded = loadState(maker.stateDir);
+  if (loaded.kind !== 'state') throw new Error(`the state in ${maker.stateDir} is ${loaded.kind}`);
+  return loaded.state.fills.filter((s) => s.fill.transactionHash.toLowerCase() === tx.toLowerCase()).map((s) => [s.fill.blockHash.toLowerCase(), s.canonical]);
+}
+
+describe('a reorganised fill, on a rig of its own', () => {
+  let game: GameFixture;
+  const signedBucks = (from: number): EventLine[] =>
+    mr.events(maker).slice(from).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string; positionType: number }).gameId === game.gameId.toString() && Number((e.order as { positionType: number }).positionType) === 0);
+
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_size_reorg');
+    maker = await openReleased(mr);
+    game = await mr.tiedGame({ home: 'Milwaukee Bucks', away: 'Boston Celtics', odds: { moneyline: null, total: null } });
+    await maker.pass();
+  });
+
+  it("a cent of Celtics above F: no Bucks signature on its profit; its block dropped and the same transaction included again, the Bucks quote standing before it filled whole on the new chain: Bucks risk 100,000, the dropped fill marked noncanonical, the transaction counted once; once its new block is final, 9,900 of Bucks", async () => {
+    const spread = mr.rig.addresses.spread;
+    const first = own(await mr.book(game.gameId), spread, 0);
+    expect(first.map((q) => q.remaining)).toEqual(['100000']);
+    const bucks = first[0] as QuoteOnBook;
+    for (let i = 0; i < BUCKS_CENTS; i++) expect(await mr.crossOld(bucks.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    await maker.pass();
+    const standing = own(await mr.book(game.gameId), spread, 0);
+    expect(standing.map((q) => [q.orderHash, q.remaining])).toEqual([[bucks.orderHash, BUCKS_LEFT.toString()]]);
+    expect((await mr.position(game.gameId, spread, -35, 0)).risk).toBe(BUCKS_RISK_BEFORE);
+    const celtics = own(await mr.book(game.gameId), spread, 1)[0] as QuoteOnBook;
+
+    const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    mr.finalAt(below);
+    const snap = (await mr.rig.rpc('evm_snapshot', [])) as string;
+    const cent = await mr.crossOld(celtics.orderHash, { positionType: 0, oddsTick: CROSS_204, risk: CENT });
+    if (!cent.filled) throw new Error(`the Celtics cent: ${cent.reason}`);
+    const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [cent.hash])) as Hex;
+    const dropped = (await receiptOnceMined(mr.rig, cent.hash)).blockHash.toLowerCase();
+    const lines = mr.events(maker).length;
+    await maker.pass();
+    await maker.pass();
+    expect(fillsOf(cent.hash)).toEqual([[dropped, true]]);
+    expect(signedBucks(lines)).toEqual([]);
+
+    await mr.rig.rpc('evm_revert', [snap]);
+    await mr.rig.mine(1);
+    await mr.rig.rpc('eth_sendRawTransaction', [raw]);
+    const again = (await receiptOnceMined(mr.rig, cent.hash)).blockHash.toLowerCase();
+    expect(again).not.toBe(dropped);
+    expect(await mr.crossOld(bucks.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    expect((await mr.position(game.gameId, spread, -35, 0)).risk).toBe(LIMIT);
+    await maker.pass();
+    await maker.pass();
+    const marked = mr.events(maker).slice(lines).filter((e) => e.kind === 'fillMarked');
+    console.log(`# the reorganised fill: marked ${JSON.stringify(marked.map((e) => [e.identity, e.canonical]))}; the fill lines ${JSON.stringify(fillsOf(cent.hash))}`);
+    expect(marked.map((e) => [String(e.identity).split(':')[0], String(e.identity).split(':')[1], e.canonical])).toEqual([[dropped, cent.hash.toLowerCase(), false]]);
+    expect(fillsOf(cent.hash)).toEqual([
+      [dropped, false],
+      [again, true],
+    ]);
+    expect(signedBucks(lines)).toEqual([]);
+
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
   });
 });

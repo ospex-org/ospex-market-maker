@@ -17,6 +17,8 @@ const CROSS_204 = 196;
 /** Crossing 157 (57 a lot): 275, as (57)(175) = 9,975 ≤ 10,000. Crossing 290 (190 a lot): 152, as (190)(52) = 9,880. */
 const CROSS_157 = 275;
 const CROSS_290 = 152;
+/** The courier admits a stake only in whole lots of 100 units: 8,600 signed fills 150 lots of 57, the 8,550 leg. */
+const LAST_LEG_SIGNED = 8_600n;
 /** The life's term: a quote is re-signed once H's time is within one pass of its expiry. */
 const LIFE_SECONDS = 600n;
 
@@ -45,7 +47,7 @@ function own(book: QuoteOnBook[], scorer: Address, positionType: number): QuoteO
 }
 
 describe('the size and the directional limit', () => {
-  it('eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks, final, frees 9,984, and the next pass posts 9,900', async () => {
+  it('eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks in a block above the final block frees nothing yet; final, it frees 9,984, and the next pass posts 9,900', async () => {
     const spread = mr.rig.addresses.spread;
     const fills: string[] = [];
     for (let i = 0; i < 11; i++) {
@@ -61,7 +63,6 @@ describe('the size and the directional limit', () => {
     expect(own(after, spread, 0)).toEqual([]);
     expect(own(after, spread, 1).map((q) => q.remaining)).toEqual(['100000']);
 
-    // The opposite cent, in a block the maker's node holds above its final block: its profit is not final yet.
     mr.finalLag(3n);
     const opposite = await mr.takeFinal({ gameId: spreadGame.gameId, scorer: spread, lineTicks: -35, positionType: 0, oddsTick: CROSS_204, risk: CENT });
     expect(opposite.state).toBe('confirmed');
@@ -76,8 +77,7 @@ describe('the size and the directional limit', () => {
 
   it('the moneyline at 157 and 290, literal legs: 50,000 of the Bucks filled against 28,500, 80,000 of the Celtics; the re-signed Celtics quote is 48,500, and filled whole the worst loss is 100,000', async () => {
     const ml = mr.rig.addresses.moneyline;
-    // The courier admits a stake only in whole lots of 100 units: 8,600 signed fills 150 lots of 57, the 8,550 leg.
-    for (const risk of [10_000n, 10_000n, 8_600n]) {
+    for (const risk of [10_000n, 10_000n, LAST_LEG_SIGNED]) {
       const r = await mr.takeFinal({ gameId: mlGame.gameId, scorer: ml, lineTicks: 0, positionType: 1, oddsTick: CROSS_157, risk });
       expect(r.state).toBe('confirmed');
     }
@@ -87,7 +87,6 @@ describe('the size and the directional limit', () => {
       expect(r.state).toBe('confirmed');
     }
     expect(await mr.position(mlGame.gameId, ml, 0, 1)).toEqual({ risk: 80_000n, profit: 152_000n });
-    // The life's term reached: the next pass re-signs both sides at the room the ledger leaves.
     await mr.rig.increaseTime(LIFE_SECONDS);
     await maker.pass();
     await maker.pass();
@@ -95,7 +94,6 @@ describe('the size and the directional limit', () => {
     console.log(`# the moneyline after the re-sign: ${JSON.stringify(own(book, ml, 1).map((q) => [q.oddsTick, q.remaining]))} ${JSON.stringify(own(book, ml, 0).map((q) => [q.oddsTick, q.remaining]))}`);
     const celtics = own(book, ml, 1);
     expect(celtics.map((q) => [q.oddsTick, q.remaining])).toEqual([[290, '48500']]);
-    // Filled whole by cent bets: 48,500 more Celtics risk. If the Bucks win, Flow A loses 128,500 and wins 28,500.
     for (let left = 48_500n; left > 0n; ) {
       const lots = left / 100n < 52n ? left / 100n : 52n;
       const r = await mr.takeFinal({ gameId: mlGame.gameId, scorer: ml, lineTicks: 0, positionType: 0, oddsTick: CROSS_290, risk: lots * 190n + ((lots * 190n) % 100n === 0n ? 0n : 100n - ((lots * 190n) % 100n)) });

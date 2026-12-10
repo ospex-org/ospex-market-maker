@@ -61,6 +61,20 @@ const since = (n: number) => mr.courier.seen.slice(n).map((s) => `${s.method} ${
 const stopsAndPosts = (n: number) => since(n).filter((s) => s.startsWith('POST'));
 const eventsSince = (n: number): EventLine[] => mr.events(maker).slice(n);
 
+/** How often, and how many times, a test looks for the stops' answers among the maker's lines while its loop runs. */
+const STOP_LOOK_MS = 50;
+const STOP_LOOKS = 300;
+
+/** The rig mines only on a transaction: once each hash given has its stop's answer among the lines from `from`, one block, past the stop. */
+async function blockPastStops(from: number, hashes: readonly Hex[]): Promise<void> {
+  for (let i = 0; i < STOP_LOOKS; i++) {
+    const answered = new Set(eventsSince(from).filter((e) => e.kind === 'stopAnswer').map((e) => String(e.hash).toLowerCase()));
+    if (hashes.every((h) => answered.has(h.toLowerCase()))) break;
+    await new Promise((resolve) => setTimeout(resolve, STOP_LOOK_MS));
+  }
+  await mr.rig.mine(1);
+}
+
 describe('never two numbers up at once', () => {
   it('a move from −3.5 to −4: both old stops committed before either new post is admitted, and no book read after an admission lists both lines', async () => {
     const { game, old } = await quotedGame();
@@ -200,7 +214,6 @@ describe('never two numbers up at once', () => {
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread).filter((q) => refusedSides.includes(q[1]))).toEqual([]);
     const h = BigInt((signed[0]?.H as { number: string }).number);
 
-    // The same header again: nothing signed on a refused side.
     mr.holdNodeAt(h);
     const atSame = mr.events(maker).length;
     await maker.pass();
@@ -208,7 +221,6 @@ describe('never two numbers up at once', () => {
     const again = eventsSince(atSame).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString() && refusedSides.includes((e.order as { positionType: number }).positionType));
     expect(again).toEqual([]);
 
-    // A newer header: signed again, and posted.
     const atNewer = mr.events(maker).length;
     await maker.pass();
     const resigned = eventsSince(atNewer).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString() && refusedSides.includes((e.order as { positionType: number }).positionType));
@@ -255,13 +267,7 @@ describe('never two numbers up at once', () => {
     await mr.rig.mine(1);
     const firstEvent = mr.events(maker).length;
     const looping = maker.loop(1, new AbortController().signal);
-    // The rig mines only on a transaction: once both old hashes have their stop's answer, one block, past the stop.
-    for (let i = 0; i < 300; i++) {
-      const answered = new Set(eventsSince(firstEvent).filter((e) => e.kind === 'stopAnswer').map((e) => String(e.hash).toLowerCase()));
-      if (old.every((h) => answered.has(h.toLowerCase()))) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    await mr.rig.mine(1);
+    await blockPastStops(firstEvent, old);
     const loop = await looping;
     const lines = eventsSince(firstEvent);
     console.log(`# the re-sign's loop: ${JSON.stringify(loop)}; its lines: ${lines.map((e) => `${e.kind}${e.kind === 'stopAnswer' ? `:${String(e.reason)}:${String(e.status)}` : ''}`).join(', ')}`);

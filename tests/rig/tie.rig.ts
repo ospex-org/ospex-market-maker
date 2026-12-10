@@ -92,6 +92,22 @@ async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Pro
   return { game, after: mr.events(maker).slice(at).filter((e) => e.gameId === game.gameId.toString()), took: { maker: before.maker - filled.maker, taker: before.taker - filled.taker } };
 }
 
+/** A second reporter: the rig's reporter's code at a new address, approved through the timelock. */
+async function secondReporter(): Promise<Address> {
+  const code = (await mr.rig.rpc('eth_getCode', [mr.rig.addresses.reporter, 'latest'])) as Hex;
+  const second: Address = '0x00000000000000000000000000000000000d0e5e';
+  await mr.rig.setCode(second, code);
+  const data = encodeFunctionData({ abi: mr.rig.abis.OspexGames as Abi, functionName: 'approveReporter', args: [second, 1, keccak256(code)] });
+  const salt = keccak256(`0x${Buffer.from('mm-tie-second-reporter').toString('hex')}`);
+  const zero: Hex = `0x${'0'.repeat(64)}`;
+  const timelockAbi = mr.rig.abis.TimelockController as Abi;
+  await mr.rig.write(mr.rig.accounts.timelockKey, mr.rig.addresses.timelock, timelockAbi, 'schedule', [mr.rig.addresses.games, 0n, data, zero, salt, 60n]);
+  await mr.rig.increaseTime(60n);
+  await mr.rig.mine(1);
+  await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.timelock, timelockAbi, 'execute', [mr.rig.addresses.games, 0n, data, zero, salt]);
+  return second;
+}
+
 /** Flow A's coin and the taker's. */
 interface Coins {
   maker: bigint;
@@ -324,19 +340,8 @@ describe('the games it quotes', () => {
   });
 
   it("a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters", async () => {
-    // A second reporter: the rig's reporter's code at a new address, approved through the timelock.
     const reporter = mr.rig.addresses.reporter;
-    const code = (await mr.rig.rpc('eth_getCode', [reporter, 'latest'])) as Hex;
-    const second: Address = '0x00000000000000000000000000000000000d0e5e';
-    await mr.rig.setCode(second, code);
-    const data = encodeFunctionData({ abi: mr.rig.abis.OspexGames as Abi, functionName: 'approveReporter', args: [second, 1, keccak256(code)] });
-    const salt = keccak256(`0x${Buffer.from('mm-tie-second-reporter').toString('hex')}`);
-    const zero: Hex = `0x${'0'.repeat(64)}`;
-    const timelockAbi = mr.rig.abis.TimelockController as Abi;
-    await mr.rig.write(mr.rig.accounts.timelockKey, mr.rig.addresses.timelock, timelockAbi, 'schedule', [mr.rig.addresses.games, 0n, data, zero, salt, 60n]);
-    await mr.rig.increaseTime(60n);
-    await mr.rig.mine(1);
-    await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.timelock, timelockAbi, 'execute', [mr.rig.addresses.games, 0n, data, zero, salt]);
+    const second = await secondReporter();
     const game = await mr.tiedGame();
     await maker.pass();
     expect(await quotesOf(game.gameId)).toEqual([]);

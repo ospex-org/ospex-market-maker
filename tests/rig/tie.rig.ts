@@ -22,6 +22,10 @@ const SCORE_READINGS = [
 ];
 const SILENT_READINGS = [1, 2, 3, 4].map((seat) => ({ seat, kind: 0, homeScore: 0, awayScore: 0 }));
 const REPORT = { score: 2, void: 3 } as const;
+/** The end no reporter writes: anyone's release of a game once its day-30 clock has run. */
+const RELEASE = 'release';
+/** The day-30 clock, counted from a game's date. */
+const DAY_30_CLOCK = 30n * DAY;
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -56,19 +60,27 @@ function linesFor(gameId: bigint, kind?: string): EventLine[] {
   return mr.events(maker).filter((e) => (e.gameId === id || (e.order as { gameId?: string } | undefined)?.gameId === id) && (kind === undefined || e.kind === kind));
 }
 
-/** A quoted spread game, a cent filled against Flow A's home quote, then scored 104 to 97 or voided `past` after its start; the maker's lines for it after the report. */
-async function endedAfterACent(kind: number, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[] }> {
+/**
+ * A quoted spread game, a cent filled against Flow A's home quote, then scored 104 to 97 or voided `past` after its
+ * start, or released by a stranger `past` after its day-30 clock; the maker's lines for it after the end.
+ */
+async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[] }> {
   const game = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 20n * MINUTE });
   await maker.pass();
   expect(linesFor(game.gameId, 'quoteSigned')).toHaveLength(2);
   const fill = await mr.takeFinal({ gameId: game.gameId, scorer: mr.rig.addresses.spread, lineTicks: -35, positionType: 1, oddsTick: CROSS_204, risk: CENT });
   expect(fill.state).toBe('confirmed');
   await maker.pass();
-  await mr.rig.increaseTime(game.start - (await mr.rig.time()) + past);
-  const scored = kind === REPORT.score;
-  await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.reporter, mr.rig.abis.MockReporter as Abi, 'send', [
-    { gameId: game.gameId, kind, start: 0n, homeScore: scored ? 104 : 0, awayScore: scored ? 97 : 0, readings: scored ? SCORE_READINGS : SILENT_READINGS, payout: mr.rig.accounts.creator.address },
-  ]);
+  if (kind === RELEASE) {
+    await mr.rig.increaseTime(game.date + DAY_30_CLOCK - (await mr.rig.time()) + past);
+    await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.games, mr.rig.abis.OspexGames as Abi, 'release', [game.gameId]);
+  } else {
+    await mr.rig.increaseTime(game.start - (await mr.rig.time()) + past);
+    const scored = kind === REPORT.score;
+    await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.reporter, mr.rig.abis.MockReporter as Abi, 'send', [
+      { gameId: game.gameId, kind, start: 0n, homeScore: scored ? 104 : 0, awayScore: scored ? 97 : 0, readings: scored ? SCORE_READINGS : SILENT_READINGS, payout: mr.rig.accounts.creator.address },
+    ]);
+  }
   const at = mr.events(maker).length;
   await maker.pass();
   await maker.pass();
@@ -256,6 +268,16 @@ describe('the games it quotes', () => {
     const ended = after.filter((e) => e.kind === 'gameEnded');
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ status: GAME_STATUS.voided, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.void, net: '0' })] });
+  });
+
+  it('a game released after its quotes, one cent filled: nothing new signed, no quote on the book, and the end recorded once, the fill at Void with a net of 0', async () => {
+    const { game, after } = await endedAfterACent(RELEASE, MINUTE);
+    console.log(`# after the release: ${JSON.stringify(after.map((e) => e.kind))}; the end: ${JSON.stringify(after.filter((e) => e.kind === 'gameEnded'))}`);
+    expect(after.filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    expect(await quotesOf(game.gameId)).toEqual([]);
+    const ended = after.filter((e) => e.kind === 'gameEnded');
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ status: GAME_STATUS.released, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.void, net: '0' })] });
   });
 
   it("a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters", async () => {

@@ -340,3 +340,49 @@ describe('the header order on a fresh line, on a rig of its own', () => {
     expect(past.signedAt.filter((n) => n >= Math.min(...past.postedAt))).toEqual([]);
   });
 });
+
+/** The minimum fill set above what the Bucks side keeps after its ten cents: 5,000 units, written as USDC. */
+const FLOOR_ABOVE_LEFT = '0.005';
+const FLOOR_UNITS = 5_000n;
+
+describe('the minimum fill floor, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_size_floor');
+    maker = await openReleased(mr, { minimumFill: FLOOR_ABOVE_LEFT });
+  });
+
+  it("a floor of 5,000 on a side with 4,000 left: the re-sign signs 4,000 with a minimum fill of 4,000, the courier admits it, and the book lists it; beside it, the other side's 100,000 carries the floor of 5,000", async () => {
+    const spread = mr.rig.addresses.spread;
+    const game = await mr.tiedGame({ home: 'Milwaukee Bucks', away: 'Boston Celtics', odds: { moneyline: null, total: null } });
+    await maker.pass();
+    for (let i = 0; i < BUCKS_CENTS; i++) {
+      const r = await mr.takeFinal({ gameId: game.gameId, scorer: spread, lineTicks: -35, positionType: 1, oddsTick: CROSS_204, risk: CENT });
+      expect(r.state).toBe('confirmed');
+      await maker.pass();
+    }
+    expect((await mr.position(game.gameId, spread, -35, 0)).risk).toBe(BUCKS_RISK_BEFORE);
+    const lines = mr.events(maker).length;
+    await mr.rig.increaseTime(LIFE_SECONDS);
+    await maker.pass();
+    await maker.pass();
+    const after = mr.events(maker).slice(lines);
+    const signed = after.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+    const sides = signed.map((e) => {
+      const o = e.order as { positionType: number; riskAmount: string; minFill: string };
+      return [o.positionType, BigInt(o.riskAmount), BigInt(o.minFill)];
+    });
+    const answers = after.filter((e) => e.kind === 'postAnswer' && signed.some((s) => s.orderHash === e.orderHash)).map((e) => [e.answer, e.status]);
+    const bucks = own(await mr.book(game.gameId), spread, 0);
+    console.log(`# the re-sign: ${JSON.stringify(sides, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))}; its answers ${JSON.stringify(answers)}; the Bucks on the book ${JSON.stringify(bucks.map((q) => [q.oddsTick, q.remaining]))}`);
+    expect(sides).toEqual([
+      [0, BUCKS_LEFT, BUCKS_LEFT],
+      [1, LIMIT, FLOOR_UNITS],
+    ]);
+    expect(answers).toEqual([
+      ['admitted', 201],
+      ['admitted', 201],
+    ]);
+    expect(bucks.map((q) => [q.oddsTick, q.remaining])).toEqual([[204, BUCKS_LEFT.toString()]]);
+  });
+});

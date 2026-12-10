@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { packNonce, splitNonce } from '@ospex/rules';
 import { toFunctionSelector, type Abi, type Hex } from 'viem';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { OWN_GRANT } from '../../src/loop/limits.js';
 import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
@@ -396,6 +396,23 @@ async function pastLife(start: bigint, life: bigint): Promise<void> {
   await maker.pass();
 }
 
+/** Flow A's version on the matching contract at the latest block. */
+async function versionNow(): Promise<bigint> {
+  return mr.rig.read<bigint>(mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 's_version', [mr.account]);
+}
+
+/** The version a quote the running maker signed is signed at, from its own signed event. */
+function signedVersion(q: QuoteOnBook): bigint {
+  const e = mr.events(maker).find((x) => x.kind === 'quoteSigned' && String(x.orderHash).toLowerCase() === q.orderHash.toLowerCase());
+  if (e === undefined) throw new Error(`no signed event for ${q.orderHash}`);
+  return splitNonce(BigInt((e.order as { nonce: string }).nonce)).version;
+}
+
+/** The block a transaction is mined in, from its receipt. */
+async function blockOf(txHash: Hex): Promise<bigint> {
+  return BigInt((await mr.rig.rpc('eth_getTransactionReceipt', [txHash]) as { blockNumber: Hex }).blockNumber);
+}
+
 /** The test's hand step, final: q1 is then skipped as cancelled, the maker resumes once, and signs only after the release. */
 async function endedByHand(q1: QuoteOnBook): Promise<void> {
   expect(await mr.handStep(maker)).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
@@ -471,5 +488,71 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     expect(released()).toEqual([]);
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     await endedByHand(q1);
+  });
+
+  it("a stale version with a slow clock: q1 signed at v1 after a cancel C; the restart's first reads from a node before C, the test process's clock an hour behind C's block; then C shown final at a coherent cut: still held, since C is not the hold's operation; q1 still fills; the hand step, final, ends it", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const beforeC = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+    const v1 = await versionNow();
+    const cTime = await mr.rig.time();
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const q1 = (await ownQuotes([game])).find((q) => q.positionType === 0);
+    if (q1 === undefined) throw new Error('the lost instance listed no q1 at v1');
+    expect(signedVersion(q1)).toBe(v1);
+    mr.holdNodeAt(beforeC);
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(Number((cTime - HOUR) * 1000n));
+    try {
+      await lose('ten-minutes');
+      await maker.pass();
+      await maker.pass();
+      console.log(`# the restart before C, the clock an hour behind: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
+      expect(released()).toEqual([]);
+      mr.holdNodeAt(null);
+      await mr.rig.mine(1);
+      await maker.pass();
+      await maker.pass();
+      console.log(`# C shown final: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
+      expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+      expect(released()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await versionNow()).toBe(v1);
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    await endedByHand(q1);
+  });
+
+  it("F above a pre-cancel H: the hand step's cancel mined in block K; a pass reads H at K − 1 and F at K: still held, with q1 already skipped as cancelled; the first pass whose H holds the receipt releases", async () => {
+    const q1 = await lostQ1();
+    await lose('ten-minutes');
+    await maker.pass();
+    await maker.pass();
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    if (step.kind !== 'sent') return;
+    const k = await blockOf(step.txHash);
+    mr.holdNodeAt(k - 1n);
+    mr.finalAt(k);
+    await maker.pass();
+    console.log(`# H at K − 1, F at K: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
+    expect(released()).toEqual([]);
+    const skipped = await probe(q1, (await mr.rig.time()) + 1n);
+    expect(skipped.filled).toBe(false);
+    expect((skipped as { reason: string }).reason).toMatch(/NothingFilled/);
+    mr.holdNodeAt(null);
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const lines = mr.events(maker);
+    expect(lines.filter((e) => e.kind === 'resumed')).toHaveLength(1);
+    const releasedAt = lines.findIndex((e) => e.kind === 'holdOperationEnded');
+    expect(releasedAt).toBeGreaterThan(-1);
+    expect(lines.findIndex((e) => e.kind === 'quoteSigned')).toBeGreaterThan(releasedAt);
   });
 });

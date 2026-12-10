@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KeystoreSigner } from '@ospex/sdk/signers/keystore';
-import { bytesToHex, getAddress, type Address, type Hex } from 'viem';
+import { bytesToHex, getAddress, type Address } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -17,7 +17,7 @@ import { readOperation } from '../../src/hold/journal.js';
 import { judgeHold } from '../../src/hold/release.js';
 import { handSigner, type HandSigner } from '../../src/signer/hand.js';
 import { saveState, type MakerState } from '../../src/state/v3/index.js';
-import { nodeFor, rawHeader, setOf } from './chain.js';
+import { nodeFor, rawHeader, receiptOnceMined, setOf } from './chain.js';
 import { startRig, type Rig } from './courier.js';
 import { startProxy, type Proxy, type RpcCall } from './proxy.js';
 
@@ -82,9 +82,9 @@ describe('the hand step on the local chain', () => {
     if (first.kind !== 'sent') return;
     expect(sendsReceived() - sendsBefore).toBe(1);
     expect(readOperation(folder, HOLD_A)).toMatchObject({ kind: 'recorded', n: 1, txHash: first.txHash });
-    const receipt = (await rig.rpc('eth_getTransactionReceipt', [first.txHash])) as { blockNumber: Hex; status: Hex } | null;
-    expect(receipt?.status).toBe('0x1');
-    const mined = BigInt(receipt?.blockNumber ?? '0x0');
+    const receipt = await receiptOnceMined(rig, first.txHash);
+    expect(receipt.status).toBe('0x1');
+    const mined = BigInt(receipt.blockNumber);
 
     await finalAt(mined - 1n);
     const notFinal = await cancelHeld({ stateDir: folder, set, account, signer, transport: chainTransport(node, set, account) });

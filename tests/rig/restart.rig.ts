@@ -3,15 +3,19 @@
 // Crosses that probe an old quote's window are the test's own, sent through the other relay, never the courier's.
 // Each game starts a day after its date's row is made, well after the quotes' ten-minute expiry.
 
-import { readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { packNonce, splitNonce } from '@ospex/rules';
-import { toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { encodeFunctionData, getAddress, toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { readOperation } from '../../src/hold/journal.js';
+import { cancelAllInput } from '../../src/hand/build.js';
+import { claimOperation, readOperation, recordTransaction, type OperationRead } from '../../src/hold/journal.js';
 import { OWN_GRANT } from '../../src/loop/limits.js';
+import { receiptOnceMined, type RawReceipt } from './chain.js';
+import type { RigAccount } from './courier.js';
 import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 import type { RpcCall } from './proxy.js';
 
@@ -381,10 +385,10 @@ async function lostQ1(): Promise<QuoteOnBook> {
   return q1;
 }
 
-/** The records deleted and a maker started on the folder in `life`. */
-async function lose(life: string): Promise<void> {
+/** The records deleted and a maker started on the folder in `life`, with any other settings given. */
+async function lose(life: string, more: Record<string, unknown> = {}): Promise<void> {
   for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
-  maker = await mr.restart(maker, { life });
+  maker = await mr.restart(maker, { life, ...more });
 }
 
 /** The release lines in the restarted maker's records: none while it is held. */
@@ -410,9 +414,9 @@ function signedVersion(q: QuoteOnBook): bigint {
   return splitNonce(BigInt((e.order as { nonce: string }).nonce)).version;
 }
 
-/** The block a transaction is mined in, from its receipt. */
+/** The block a transaction is mined in, from its receipt once the node has mined it. */
 async function blockOf(txHash: Hex): Promise<bigint> {
-  return BigInt((await mr.rig.rpc('eth_getTransactionReceipt', [txHash]) as { blockNumber: Hex }).blockNumber);
+  return BigInt((await receiptOnceMined(mr.rig, txHash)).blockNumber);
 }
 
 /** The test's hand step, final: q1 is then skipped as cancelled, the maker resumes once, and signs only after the release. */
@@ -567,7 +571,7 @@ const OTHER_BLOCK_SECONDS = 9n;
 /** A transaction, its receipt and its block's header as one branch of the chain gave them. */
 interface BranchAnswers {
   tx: unknown;
-  receipt: { blockHash: string; blockNumber: Hex };
+  receipt: Pick<RawReceipt, 'blockHash' | 'blockNumber'>;
   header: unknown;
 }
 
@@ -649,7 +653,7 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     if (step.kind !== 'sent') return;
     const raw = mr.node.forwarded.slice(sendsFrom).find((c) => c.method === 'eth_sendRawTransaction')?.params[0];
     if (typeof raw !== 'string') throw new Error('the hand step sent no raw transaction through the node');
-    const receipt = (await mr.rig.rpc('eth_getTransactionReceipt', [step.txHash])) as BranchAnswers['receipt'];
+    const receipt = await receiptOnceMined(mr.rig, step.txHash);
     const dropped: BranchAnswers = { receipt, tx: await mr.rig.rpc('eth_getTransactionByHash', [step.txHash]), header: await mr.rig.rpc('eth_getBlockByHash', [receipt.blockHash, false]) };
     await mr.rig.mine(1);
     await maker.pass();
@@ -705,7 +709,7 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     const step = await mr.handStep(maker);
     expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
     if (step.kind !== 'sent') return;
-    const ePrime = (await mr.rig.rpc('eth_getTransactionReceipt', [step.txHash])) as BranchAnswers['receipt'];
+    const ePrime = await receiptOnceMined(mr.rig, step.txHash);
     expect(BigInt(ePrime.blockNumber)).toBe(parent + 1n);
     expect(ePrime.blockHash).not.toBe(e.hash);
     expect(await versionNow()).toBe(w);
@@ -788,5 +792,161 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     await maker.pass();
     await maker.pass();
     await releasedOnce(q1);
+  });
+});
+
+/** Gas above a cancelAll's intrinsic and calldata floor cost, about 22,100, and below what its call spends: mined, and reverted. */
+const OUT_OF_GAS = 25_000n;
+/** Gas enough for any one call the test sends to the matching contract. */
+const GAS_ENOUGH = 300_000n;
+/** The program a restarted maker runs for each report: it appends the report's kind and line, as JSON, to the file it is given. */
+const REPORT_PROGRAM = "import { appendFileSync } from 'node:fs';\nappendFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)) + '\\n');\n";
+
+/** The folder that holds the report program and the file it writes. */
+let reportFolder = '';
+/** The file the report program writes, one report a line. */
+let reportFile = '';
+
+/** The reports run for one hold's operation, each its kind and line, in order. */
+function operationReports(holdId: string): string[][] {
+  if (!existsSync(reportFile)) return [];
+  const all = readFileSync(reportFile, 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as string[]);
+  return all.filter((r) => String(r[1]).startsWith(`hold ${holdId}: `));
+}
+
+/** A q1 the running maker lists; then its records deleted, and a restart in the ten-minute life that holds and runs the report program. */
+async function heldWithReports(): Promise<QuoteOnBook> {
+  const q1 = await lostQ1();
+  await lose('ten-minutes', { reportCommand: [process.execPath, join(reportFolder, 'report.mjs'), reportFile] });
+  await maker.pass();
+  return q1;
+}
+
+/**
+ * The test's own transaction made the hold's operation 1: sent while the chain does not mine, then claimed for Flow A on
+ * this chain and matching contract under the hold's id, and its hash recorded. The chain mines again only when told.
+ */
+async function asOperation(who: RigAccount, data: Hex, gas: bigint): Promise<{ holdId: string; txHash: Hex; recorded: OperationRead }> {
+  const lost = mr.events(maker).filter((e) => e.kind === 'recordsLost').at(-1);
+  if (lost === undefined) throw new Error('the restart made no hold');
+  const holdId = String(lost.holdId);
+  const set = maker.deps.set;
+  await mr.rig.rpc('evm_setAutomine', [false]);
+  const txHash = await mr.rig.wallet(who).sendTransaction({ to: mr.rig.addresses.matching, data, gas });
+  expect(claimOperation(maker.stateDir, { holdId, n: 1, account: getAddress(mr.account), chainId: set.chainId, matching: getAddress(set.matching) })).toEqual({ kind: 'made' });
+  expect(recordTransaction(maker.stateDir, holdId, 1, txHash)).toEqual({ kind: 'made' });
+  return { holdId, txHash, recorded: readOperation(maker.stateDir, holdId) };
+}
+
+/** The chain mining again: what waits mined in one block, then each transaction mined as it comes. */
+async function miningAgain(): Promise<void> {
+  await mr.rig.mine(1);
+  await mr.rig.rpc('evm_setAutomine', [true]);
+}
+
+/** A transaction's receipt status, as the chain gives it once it has mined the transaction. */
+async function statusOf(txHash: Hex): Promise<string> {
+  return (await receiptOnceMined(mr.rig, txHash)).status;
+}
+
+/** Two passes, held: no release record and no new signature, and the operation as recorded. Returns the hold's last reading. */
+async function heldTwoPasses(holdId: string, recorded: OperationRead): Promise<EventLine | undefined> {
+  await maker.pass();
+  await maker.pass();
+  expect(released()).toEqual([]);
+  expect(readOperation(maker.stateDir, holdId)).toEqual(recorded);
+  return mr.events(maker).filter((e) => e.kind === 'holdOperationRead' && e.holdId === holdId).at(-1);
+}
+
+/** The hand step run again while the operation is open: refused, with no second send. */
+async function noSecondSend(): Promise<void> {
+  const sends = rawSends();
+  expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
+  expect(rawSends()).toBe(sends);
+}
+
+describe('a receipt that does not prove it, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_receipt');
+    maker = await openReleased(mr, { life: 'ten-minutes' });
+    reportFolder = mkdtempSync(join(tmpdir(), 'maker-reports-'));
+    reportFile = join(reportFolder, 'reports.ndjson');
+    writeFileSync(join(reportFolder, 'report.mjs'), REPORT_PROGRAM);
+  });
+  afterEach(async () => {
+    await mr.rig.rpc('evm_setAutomine', [true]);
+  });
+  afterAll(() => {
+    rmSync(reportFolder, { recursive: true, force: true });
+  });
+
+  it("pending: the hold's operation a cancelAll of Flow A's that the chain has not mined: still held, nothing signed, no report but the hold's, the operation kept, and the hand step run again sends nothing; mined and final, it ends the hold", async () => {
+    const q1 = await heldWithReports();
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    const op = await asOperation(mr.rig.accounts.maker, cancelAllInput(mr.account), GAS_ENOUGH);
+    const reading = await heldTwoPasses(op.holdId, op.recorded);
+    console.log(`# pending: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'notResolved', reason: `${op.txHash} is pending` });
+    await noSecondSend();
+    expect(operationReports(op.holdId)).toEqual([]);
+    await miningAgain();
+    expect(await statusOf(op.txHash)).toBe('0x1');
+    await maker.pass();
+    await maker.pass();
+    await releasedOnce(q1);
+  });
+
+  it("reverted: the hold's operation a cancelAll of Flow A's mined and reverted, final: still held, nothing signed, reported with \"run the step again\", and q1 still fills; the hand step run again makes operation 2, which, final, ends the hold", async () => {
+    const q1 = await heldWithReports();
+    const op = await asOperation(mr.rig.accounts.maker, cancelAllInput(mr.account), OUT_OF_GAS);
+    await miningAgain();
+    expect(await statusOf(op.txHash)).toBe('0x0');
+    const block = await blockOf(op.txHash);
+    const reading = await heldTwoPasses(op.holdId, op.recorded);
+    console.log(`# reverted: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'runAgain', reason: `${op.txHash} reverted in final block ${block}` });
+    expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${op.txHash} reverted in final block ${block}; run the step again`]]);
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    expect(await mr.handStep(maker)).toMatchObject({ kind: 'sent', holdId: op.holdId, n: 2, broadcast: 'accepted' });
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    await releasedOnce(q1);
+  });
+
+  it("another account: the hold's operation the stranger's own cancelAll, final: still held, nothing signed, reported as reconciliation required, the operation kept, q1 still fills, and the hand step run again sends nothing", async () => {
+    const q1 = await heldWithReports();
+    const stranger = mr.rig.accounts.stranger;
+    const op = await asOperation(stranger, cancelAllInput(stranger.address), GAS_ENOUGH);
+    await miningAgain();
+    expect(await statusOf(op.txHash)).toBe('0x1');
+    const why = `the transaction is sent from ${getAddress(stranger.address)}, not the account ${getAddress(mr.account)}`;
+    const reading = await heldTwoPasses(op.holdId, op.recorded);
+    console.log(`# another account: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'reconcile', reason: why });
+    expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${why}; reconciliation required`]]);
+    await noSecondSend();
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+  });
+
+  it("another call: the hold's operation raiseFloor from Flow A's key, on a line q1 is not on, final: still held, nothing signed, reported as reconciliation required, the operation kept, q1 still fills, and the hand step run again sends nothing", async () => {
+    maker = await openReleased(mr, { life: 'ten-minutes' });
+    const q1 = await heldWithReports();
+    const floor = encodeFunctionData({
+      abi: mr.rig.abis.OspexMatching as Abi,
+      functionName: 'raiseFloor',
+      args: [mr.account, mr.rig.gameId, mr.rig.addresses.moneyline, 0, (await mr.rig.time()) + FLOOR_AHEAD],
+    });
+    const op = await asOperation(mr.rig.accounts.maker, floor, GAS_ENOUGH);
+    await miningAgain();
+    expect(await statusOf(op.txHash)).toBe('0x1');
+    const why = `the transaction's call is not cancelAll(${getAddress(mr.account)})`;
+    const reading = await heldTwoPasses(op.holdId, op.recorded);
+    console.log(`# another call: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'reconcile', reason: why });
+    expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${why}; reconciliation required`]]);
+    await noSecondSend();
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
   });
 });

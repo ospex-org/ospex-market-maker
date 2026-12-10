@@ -95,8 +95,11 @@ describe('the cap', () => {
     expect(after).toBeLessThanOrEqual(before - 9_600n);
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();
+    await mr.rig.mine(1);
+    await maker.pass();
     const moved = await own(game.gameId);
     console.log(`# the move: ${JSON.stringify(moved.map((q) => [q.lineTicks, q.positionType, q.remaining]))}`);
+    expect(moved.length).toBeGreaterThan(0);
     expect(moved.every((q) => q.lineTicks === -40)).toBe(true);
     expect(moved.reduce((sum, q) => sum + BigInt(q.remaining), 0n)).toBeLessThanOrEqual(after);
   });

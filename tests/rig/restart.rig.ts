@@ -363,3 +363,113 @@ describe("the hold's release in the five-minute and start-only modes, on a rig o
     for (const e of await releasedIn('start', game)) expect(BigInt((e.order as { expiry: string }).expiry)).toBe(game.start);
   });
 });
+
+const TEN_MINUTES_SECONDS = 600n;
+/** How far the lost instance's header is ahead of the one the restart's node is held at: half of a ten-minute life. */
+const NODE_AHEAD_SECONDS = 300n;
+/** The event kinds that would show the hold ended: a release record, "resumed", or a new signature. */
+const RELEASE_KINDS: ReadonlySet<string> = new Set(['holdOperationEnded', 'resumed', 'quoteSigned']);
+
+/** A new spread game the running maker quotes: its quote on the first side, as the book lists it. */
+async function lostQ1(): Promise<QuoteOnBook> {
+  const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+  await maker.pass();
+  const q1 = (await ownQuotes([game])).find((q) => q.positionType === 0);
+  if (q1 === undefined) throw new Error('the lost instance listed no q1');
+  return q1;
+}
+
+/** The records deleted and a maker started on the folder in `life`. */
+async function lose(life: string): Promise<void> {
+  for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+  maker = await mr.restart(maker, { life });
+}
+
+/** The release lines in the restarted maker's records: none while it is held. */
+const released = (): EventLine[] => mr.events(maker).filter((e) => RELEASE_KINDS.has(e.kind));
+
+/** Chain time moved past `start` plus `life`, a block mined, and two passes. */
+async function pastLife(start: bigint, life: bigint): Promise<void> {
+  await mr.rig.increaseTime(start + life + 1n - (await mr.rig.time()));
+  await mr.rig.mine(1);
+  await maker.pass();
+  await maker.pass();
+}
+
+/** The test's hand step, final: q1 is then skipped as cancelled, the maker resumes once, and signs only after the release. */
+async function endedByHand(q1: QuoteOnBook): Promise<void> {
+  expect(await mr.handStep(maker)).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+  await mr.rig.mine(1);
+  await maker.pass();
+  await maker.pass();
+  const lines = mr.events(maker);
+  expect(lines.filter((e) => e.kind === 'resumed')).toHaveLength(1);
+  const releasedAt = lines.findIndex((e) => e.kind === 'holdOperationEnded');
+  expect(releasedAt).toBeGreaterThan(-1);
+  expect(lines.findIndex((e) => e.kind === 'quoteSigned')).toBeGreaterThan(releasedAt);
+  const skipped = await probe(q1, (await mr.rig.time()) + 1n);
+  expect(skipped.filled).toBe(false);
+  expect((skipped as { reason: string }).reason).toMatch(/NothingFilled/);
+}
+
+describe("the hold's negative phases, on a rig of its own: no life and no node behind ends it", () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_hold');
+    maker = await openReleased(mr, { life: 'start' });
+  });
+
+  it("a changed life, start-only to the default: the chain passes the restart's own ten minutes; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
+    const q1 = await lostQ1();
+    await lose('ten-minutes');
+    await maker.pass();
+    const start = await mr.rig.time();
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+    await pastLife(start, TEN_MINUTES_SECONDS);
+    console.log(`# start to the default, past ten minutes: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
+    expect(released()).toEqual([]);
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    await endedByHand(q1);
+  });
+
+  it("a changed life, ten minutes to five: the chain passes the restart's own five minutes while q1's ten are live; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
+    const q1 = await lostQ1();
+    expect(BigInt(q1.expiry) - (await mr.rig.time())).toBeGreaterThan(FIVE_MINUTES_SECONDS + 2n);
+    await lose('five-minutes');
+    await maker.pass();
+    const start = await mr.rig.time();
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+    await pastLife(start, FIVE_MINUTES_SECONDS);
+    console.log(`# ten to five, past five minutes: ${mr.events(maker).map((e) => e.kind).join(', ')}; q1 expires ${q1.expiry}, the chain at ${await mr.rig.time()}`);
+    expect(released()).toEqual([]);
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    await endedByHand(q1);
+  });
+
+  it("a lost node ahead: q1 signed from a header the restart's node has not reached; the chain passes the restart's own start plus ten minutes while q1 is live; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
+    maker = await mr.restart(maker, { life: 'ten-minutes' });
+    await maker.pass();
+    await mr.rig.mine(1);
+    const behind = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    const behindTime = await mr.rig.time();
+    await mr.rig.increaseTime(NODE_AHEAD_SECONDS);
+    await mr.rig.mine(1);
+    const q1 = await lostQ1();
+    mr.holdNodeAt(behind);
+    await lose('ten-minutes');
+    await maker.pass();
+    await maker.pass();
+    const heldLines = mr.events(maker);
+    console.log(`# the restart on the node behind: ${heldLines.map((e) => e.kind).join(', ')}`);
+    mr.holdNodeAt(null);
+    await pastLife(behindTime, TEN_MINUTES_SECONDS);
+    console.log(`# past the restart's own start plus ten minutes: ${mr.events(maker).map((e) => e.kind).join(', ')}; q1 expires ${q1.expiry}, the chain at ${await mr.rig.time()}`);
+    expect(BigInt(q1.expiry)).toBeGreaterThan((await mr.rig.time()) + 1n);
+    expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+    expect(released()).toEqual([]);
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    await endedByHand(q1);
+  });
+});

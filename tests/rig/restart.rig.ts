@@ -10,8 +10,10 @@ import { packNonce, splitNonce } from '@ospex/rules';
 import { toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { readOperation } from '../../src/hold/journal.js';
 import { OWN_GRANT } from '../../src/loop/limits.js';
 import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import type { RpcCall } from './proxy.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
 const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
@@ -569,25 +571,48 @@ interface BranchAnswers {
   header: unknown;
 }
 
-/** The maker's node answers for a transaction and its block from `branch`, whatever the chain holds; returns the undo. */
-function servedFrom(branch: BranchAnswers, txHash: Hex): () => void {
+/** The maker's node answers a call with `answer`'s word where it gives one, else as its rules already do; returns the undo. */
+function intercepting(answer: (c: RpcCall) => Record<string, unknown> | undefined): () => void {
   const base = mr.node.rules;
-  const want = txHash.toLowerCase();
-  const block = branch.receipt.blockHash.toLowerCase();
-  mr.node.rules = {
-    ...base,
-    intercept: async (c) => {
-      const first = String(c.params[0] ?? '').toLowerCase();
-      if (c.method === 'eth_getTransactionReceipt' && first === want) return { result: branch.receipt };
-      if (c.method === 'eth_getTransactionByHash' && first === want) return { result: branch.tx };
-      if (c.method === 'eth_getBlockByHash' && first === block) return { result: branch.header };
-      return base.intercept?.(c);
-    },
-  };
+  mr.node.rules = { ...base, intercept: async (c) => answer(c) ?? base.intercept?.(c) };
   return () => {
     mr.node.rules = base;
   };
 }
+
+/** The maker's node answers for a transaction and its block from `branch`, whatever the chain holds; returns the undo. */
+function servedFrom(branch: BranchAnswers, txHash: Hex): () => void {
+  const want = txHash.toLowerCase();
+  const block = branch.receipt.blockHash.toLowerCase();
+  return intercepting((c) => {
+    const first = String(c.params[0] ?? '').toLowerCase();
+    if (c.method === 'eth_getTransactionReceipt' && first === want) return { result: branch.receipt };
+    if (c.method === 'eth_getTransactionByHash' && first === want) return { result: branch.tx };
+    if (c.method === 'eth_getBlockByHash' && first === block) return { result: branch.header };
+    return undefined;
+  });
+}
+
+/** A transaction as the chain holds it now: itself, its receipt and its block's header. */
+async function answersFor(txHash: Hex): Promise<BranchAnswers> {
+  const receipt = (await mr.rig.rpc('eth_getTransactionReceipt', [txHash])) as BranchAnswers['receipt'];
+  return { receipt, tx: await mr.rig.rpc('eth_getTransactionByHash', [txHash]), header: await mr.rig.rpc('eth_getBlockByHash', [receipt.blockHash, false]) };
+}
+
+/** The first transaction of the latest block. */
+async function latestTx(): Promise<Hex> {
+  const block = (await mr.rig.rpc('eth_getBlockByNumber', ['latest', false])) as { transactions: Hex[] };
+  const tx = block.transactions[0];
+  if (tx === undefined) throw new Error('the latest block holds no transaction');
+  return tx;
+}
+
+/** A transaction and a block of another chain, as a node there would answer for them: made up. */
+const FOREIGN_TX: Hex = `0x${'f0'.repeat(32)}`;
+const FOREIGN_BLOCK: Hex = `0x${'f1'.repeat(32)}`;
+const FOREIGN_CHAIN_ID = '0x1';
+
+const rawSends = (): number => mr.node.forwarded.filter((c) => c.method === 'eth_sendRawTransaction').length;
 
 const versionOfSigned = (e: EventLine): bigint => splitNonce(BigInt((e.order as { nonce: string }).nonce)).version;
 
@@ -695,5 +720,73 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     if (fresh === undefined) throw new Error('no new quote at w on the first side');
     expect(fresh.orderHash).not.toBe(q1.orderHash);
     expect(await probe(fresh, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+  });
+
+  it("a hash that is not the hold's: the hand step's operation recorded and its broadcast withheld; the node then answers for its hash with C, a historical final cancelAll of Flow A at the version now final with q1 live at it, with another hold's operation, with another account's cancelAll, and with one from another chain: each refused, still held, its operation unchanged, nothing signed, and no second send; q1 still fills; the withheld transaction sent at last, final, ends the hold", async () => {
+    const q0 = await lostQ1();
+    await lose('ten-minutes');
+    await maker.pass();
+    const first = await mr.handStep(maker);
+    if (first.kind !== 'sent') throw new Error(`the first hold's hand step: ${JSON.stringify(first)}`);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    await releasedOnce(q0);
+    const otherHold = await answersFor(first.txHash);
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+    const c = await answersFor(await latestTx());
+    await mr.rig.write(mr.rig.accounts.stranger, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.rig.accounts.stranger.address]);
+    const otherAccount = await answersFor(await latestTx());
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const q1 = (await ownQuotes([game])).find((q) => q.positionType === 0);
+    if (q1 === undefined) throw new Error('no q1 at the version C set');
+    expect(signedVersion(q1)).toBe(await versionNow());
+    await lose('ten-minutes');
+    await maker.pass();
+    const withheld: string[] = [];
+    const release = intercepting((call) => {
+      if (call.method !== 'eth_sendRawTransaction') return undefined;
+      withheld.push(String(call.params[0]));
+      return { error: { code: -32000, message: 'withheld by the test' } };
+    });
+    const step = await mr.handStep(maker);
+    release();
+    expect(step).toMatchObject({ kind: 'sent', n: 1 });
+    if (step.kind !== 'sent') return;
+    expect(step.broadcast).not.toBe('accepted');
+    expect(withheld).toHaveLength(1);
+    const recorded = readOperation(maker.stateDir, step.holdId);
+    const foreign: BranchAnswers = {
+      tx: { ...(c.tx as Record<string, unknown>), hash: FOREIGN_TX, chainId: FOREIGN_CHAIN_ID },
+      receipt: { ...c.receipt, blockHash: FOREIGN_BLOCK },
+      header: null,
+    };
+    const candidates: Array<[string, BranchAnswers]> = [
+      ['C', c],
+      ['another hold', otherHold],
+      ['another account', otherAccount],
+      ['another chain', foreign],
+    ];
+    for (const [name, candidate] of candidates) {
+      const sends = rawSends();
+      const undo = servedFrom(candidate, step.txHash);
+      await maker.pass();
+      await maker.pass();
+      undo();
+      console.log(`# ${name}: ${JSON.stringify(mr.events(maker).filter((e) => e.kind === 'holdOperationRead').at(-1))}`);
+      expect(released()).toEqual([]);
+      expect(readOperation(maker.stateDir, step.holdId)).toEqual(recorded);
+      expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
+      expect(rawSends()).toBe(sends);
+    }
+    expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    await mr.rig.rpc('eth_sendRawTransaction', [withheld[0]]);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    await releasedOnce(q1);
   });
 });

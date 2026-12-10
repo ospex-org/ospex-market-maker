@@ -295,3 +295,46 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     expect(await listedOn(g.gameId)).toEqual([[FURTHER_LINE, 1, DIME_LESS_TWO_CENTS]]);
   });
 });
+
+/** A night of 13 games, each quoted on its three markets at a dime a side: 78 quotes, 7.80 gross and 3.90 netted. */
+const NIGHT_GAMES = 13;
+const NIGHT_QUOTES = 78;
+const NIGHT_CAP = '3';
+const NIGHT_GROSS = 7_800_000n;
+const NIGHT_NETTED = 3_900_000n;
+
+describe('open quotes are not matched stakes, on a rig of its own: a cap of 3 USDC under 13 games of quotes, no fill', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_cap_open');
+    maker = await openReleased(mr, { cap: NIGHT_CAP });
+  });
+
+  it('78 quotes stand, 7.80 gross and 3.90 netted, with nothing filled: the cap does not trip on quoting alone, through two passes with a block mined before each', async () => {
+    const games: GameFixture[] = [];
+    for (let i = 0; i < NIGHT_GAMES; i++) games.push(await mr.tiedGame());
+    await maker.pass();
+    for (let i = 0; i < 2; i++) {
+      await mr.rig.mine(1);
+      await maker.pass();
+    }
+    const listed = await Promise.all(games.map((g) => own(g.gameId)));
+    const quotes = listed.flat();
+    const gross = quotes.reduce((sum, q) => sum + BigInt(q.remaining), 0n);
+    const larger = new Map<string, bigint>();
+    listed.forEach((onGame, i) => {
+      for (const q of onGame) {
+        const line = `${i}:${q.scorer}:${q.lineTicks}`;
+        const left = BigInt(q.remaining);
+        if (left > (larger.get(line) ?? 0n)) larger.set(line, left);
+      }
+    });
+    const netted = [...larger.values()].reduce((sum, v) => sum + v, 0n);
+    const trips = mr.events(maker).filter((e) => e.kind === 'capHeld');
+    console.log(`# the night: ${quotes.length} quotes on ${larger.size} lines, ${gross} gross, ${netted} netted; capHeld lines ${JSON.stringify(trips)}`);
+    expect(quotes).toHaveLength(NIGHT_QUOTES);
+    expect(gross).toBe(NIGHT_GROSS);
+    expect(netted).toBe(NIGHT_NETTED);
+    expect(trips).toEqual([]);
+  });
+});

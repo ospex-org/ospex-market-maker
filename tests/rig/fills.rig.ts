@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { monthOf, readV3Summary, type FillRow } from '../../src/cli/v3/summary.js';
 import { OUTCOME } from '../../src/loop/settle.js';
 import type { MakerState } from '../../src/state/v3/index.js';
-import { CENT, openReleased, startMakerRig, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, MOVED, openReleased, startMakerRig, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 const CROSS_204 = 196;
 const MINUTE = 60n;
@@ -16,8 +16,6 @@ const HOUR = 3_600n;
 const SCORE_KIND = 2;
 const SCORE_READINGS = [1, 2, 3, 4].map((seat) => ({ seat, kind: 2, homeScore: 104, awayScore: 97 }));
 const ORDER_FIELDS = 10;
-/** The spread at −4 on both sides at −110. */
-const MOVED = { market: 'spread' as const, homeLine: -4, awayLine: 4, homeOddsAmerican: -110, awayOddsAmerican: -110, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
 
 let mr: MakerRig;
 let maker: MakerOnRig;

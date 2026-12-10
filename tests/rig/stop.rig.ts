@@ -8,10 +8,8 @@ import type { Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { databasePool, rigSigner } from './courier.js';
-import { openReleased, startMakerRig, type MakerOnRig, type MakerRig } from './maker.js';
+import { MOVED, openReleased, startMakerRig, type MakerOnRig, type MakerRig } from './maker.js';
 
-/** The spread at −4 on both sides at −110: a move from the golden −3.5. */
-const MOVED = { market: 'spread' as const, homeLine: -4, awayLine: 4, homeOddsAmerican: -110, awayOddsAmerican: -110, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
 const OTHER_CHAIN = 1;
 const CHAIN_ID = 31337;
 const FREE_ANSWERS = ['stopped', 'already stopped'];

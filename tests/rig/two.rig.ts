@@ -7,10 +7,8 @@
 import type { Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { MOVED, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
-/** The spread at −4: line −40, both sides at 204. */
-const MOVED = { market: 'spread' as const, homeLine: -4, awayLine: 4, homeOddsAmerican: -110, awayOddsAmerican: -110, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
 /** Past the default life: a quote signed before it is expired after it. */
 const PAST_LIFE = 601n;
 /** A tick long enough for an ordinary pass to end inside it, so the loop waits there for a block past the stop. */

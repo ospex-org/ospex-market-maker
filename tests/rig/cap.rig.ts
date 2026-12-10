@@ -5,14 +5,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { coinText } from '../../src/policy/cap.js';
-import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, MOVED, MOVED_LINE, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 const CROSS_204 = 196;
 const CAP = '0.05';
 const CAP_UNITS = 50_000n;
 const COIN_DECIMALS = 6;
-/** The spread at −4 on both sides at −110. */
-const MOVED = { market: 'spread' as const, homeLine: -4, awayLine: 4, homeOddsAmerican: -110, awayOddsAmerican: -110, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -122,8 +120,6 @@ const DIME_LESS_A_CENT = DIME - A_CENT_AT_204;
 /** How far before a quote's expiry its renewal is driven: within one pass of it at the rig's tick, as the renewals above. */
 const BEFORE_EXPIRY = 1n;
 const LINE = -35;
-/** The spread's line after the first move, in tenths: MOVED's home line. */
-const MOVED_LINE = -40;
 /** The spread at −5 on both sides at −110: the second move. */
 const FURTHER = { ...MOVED, homeLine: -5, awayLine: 5 };
 const FURTHER_LINE = -50;

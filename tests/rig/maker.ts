@@ -57,6 +57,10 @@ const READINGS = [
 
 /** The numbers a game is served with unless a case says otherwise: N9's golden cases (a), (b) and (c). */
 export const GOLDEN = { spread: { homeLine: -3.5, home: -110, away: -110 }, moneyline: { home: -200, away: 170 }, total: { line: 224.5, over: -115, under: -105 } };
+/** The spread at −4 on both sides at −110: a move from the golden −3.5. */
+export const MOVED = { market: 'spread' as const, homeLine: -4, awayLine: 4, homeOddsAmerican: -110, awayOddsAmerican: -110, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
+/** MOVED's home line in tenths: the line its quotes carry. */
+export const MOVED_LINE = -40;
 
 export interface GameFixture {
   gameId: bigint;
@@ -169,6 +173,8 @@ export interface MakerRig {
   record(hash: string): Promise<Record<string, unknown>>;
   /** A bet taken, then waited on until the courier's record shows it at an end: its record. */
   takeFinal(o: { gameId: bigint; scorer: Address; lineTicks: number; positionType: 0 | 1; oddsTick: number; risk: bigint }): Promise<Record<string, unknown>>;
+  /** A bet taken, then waited on until the courier's record shows it in the state given, or at an end: its record. */
+  takeUntil(o: { gameId: bigint; scorer: Address; lineTicks: number; positionType: 0 | 1; oddsTick: number; risk: bigint }, state: string): Promise<Record<string, unknown>>;
   /** Flow A's position on a market's side, read from the positions contract at the latest block. */
   position(gameId: bigint, scorer: Address, lineTicks: number, side: 0 | 1): Promise<{ risk: bigint; profit: bigint }>;
   close(): Promise<void>;
@@ -225,6 +231,19 @@ export async function startMakerRig(prefix: string, options: { hooked?: boolean 
     if (odds.spread !== undefined) next.spread = odds.spread === null ? null : { ...odds.spread, ...at };
     if (odds.total !== undefined) next.total = odds.total === null ? null : { ...odds.total, ...at };
     feed.odds.set(key, next);
+  };
+
+  const betUntil = async (o: Parameters<MakerRig['take']>[0], state: string | null): Promise<Record<string, unknown>> => {
+    const posted = await mr.take(o);
+    if (posted.status !== 202) throw new Error(`the bet was not admitted: ${posted.status} ${JSON.stringify(posted.body)}`);
+    const hash = String(posted.body.orderHash);
+    const end = Date.now() + BET_WAIT_MS;
+    for (;;) {
+      const r = await mr.record(hash);
+      if (String(r.state) === state || BET_ENDS.includes(String(r.state))) return r;
+      if (Date.now() > end) throw new Error(`the bet ${hash} is still ${String(r.state)} after ${BET_WAIT_MS} ms; the courier's last lines: ${stack.courier.lines.slice(-6).join(' | ')}`);
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
   };
 
   const mr: MakerRig = {
@@ -394,17 +413,11 @@ export async function startMakerRig(prefix: string, options: { hooked?: boolean 
       const res = await fetch(`${stack.courier.url}/v1/orders/${hash}`, { headers: from() });
       return (await res.json()) as Record<string, unknown>;
     },
-    async takeFinal(o) {
-      const posted = await mr.take(o);
-      if (posted.status !== 202) throw new Error(`the bet was not admitted: ${posted.status} ${JSON.stringify(posted.body)}`);
-      const hash = String(posted.body.orderHash);
-      const end = Date.now() + BET_WAIT_MS;
-      for (;;) {
-        const r = await mr.record(hash);
-        if (BET_ENDS.includes(String(r.state))) return r;
-        if (Date.now() > end) throw new Error(`the bet ${hash} is still ${String(r.state)} after ${BET_WAIT_MS} ms; the courier's last lines: ${stack.courier.lines.slice(-6).join(' | ')}`);
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      }
+    takeFinal(o) {
+      return betUntil(o, null);
+    },
+    takeUntil(o, state) {
+      return betUntil(o, state);
     },
     async position(gameId, scorer, lineTicks, side) {
       const marketId = await rig.read<bigint>(rig.addresses.markets, rig.abis.OspexMarkets as Abi, 'getMarketId', [gameId, scorer, lineTicks]);

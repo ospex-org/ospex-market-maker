@@ -14,9 +14,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { cancelAllInput } from '../../src/hand/build.js';
 import { claimOperation, readOperation, recordTransaction, type OperationRead } from '../../src/hold/journal.js';
 import { OWN_GRANT } from '../../src/loop/limits.js';
+import { loadState, type StoredReservation } from '../../src/state/v3/index.js';
 import { receiptOnceMined, type RawReceipt } from './chain.js';
 import type { RigAccount } from './courier.js';
-import { CENT, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, MOVED, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 import type { RpcCall } from './proxy.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
@@ -948,5 +949,85 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${why}; reconciliation required`]]);
     await noSecondSend();
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+  });
+});
+
+/** One quote's reservation as the maker's state file holds it, read from the folder the maker runs on. */
+function storedOf(hash: Hex): StoredReservation | undefined {
+  const loaded = loadState(maker.stateDir);
+  if (loaded.kind !== 'state') throw new Error(`the state in ${maker.stateDir} is ${loaded.kind}`);
+  return loaded.state.reservations.find((s) => s.orderHash.toLowerCase() === hash.toLowerCase());
+}
+
+/** Each quote the maker signed on one side of a game since an event line, as its line and its risk. */
+function signedOnSide(from: number, gameId: bigint, side: 0 | 1): Array<[number, bigint]> {
+  return since(from).flatMap((e): Array<[number, bigint]> => {
+    const o = e.order as { gameId?: string; positionType?: number; lineTicks?: number; riskAmount?: string } | undefined;
+    return e.kind === 'quoteSigned' && o?.gameId === gameId.toString() && Number(o.positionType) === side ? [[Number(o.lineTicks), BigInt(String(o.riskAmount))]] : [];
+  });
+}
+
+/** The spread at the golden −3.5 with its prices moved to −115 and −105: each quote on it is replaced on the same line. */
+const REPRICED = { ...MOVED, homeLine: -3.5, awayLine: 3.5, homeOddsAmerican: -115, awayOddsAmerican: -105 };
+
+const stopAnswersOf = (from: number, hash: Hex): EventLine[] => since(from).filter((e) => e.kind === 'stopAnswer' && String(e.hash).toLowerCase() === hash.toLowerCase());
+
+describe('a hand-off kept across a kill, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_handoff');
+    maker = await openReleased(mr);
+  });
+
+  it("a cent's Cross mined and not final when the prices move, B's stop answered with its hand-off, then the maker killed: the restart keeps B handed off with that transaction and stops it no more; B still counted on its line, so nothing on B while the Cross's block is above F, as A is replaced; B replaced, less the cent, and its reservation dropped, at the pass that shows the Cross final", async () => {
+    const spread = mr.rig.addresses.spread;
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const first = await ownQuotes([game]);
+    expect(first.map((q) => [q.lineTicks, q.positionType]).sort()).toEqual([
+      [SPREAD_LINE, 0],
+      [SPREAD_LINE, 1],
+    ]);
+    const b = first.find((q) => q.positionType === 1) as QuoteOnBook;
+    const size = BigInt(b.remaining);
+    const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    mr.stack.proxy.setFinal(below);
+    mr.finalAt(below);
+    try {
+      const bet = await mr.takeUntil({ gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE, positionType: 0, oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT }, 'pending');
+      expect(bet.state).toBe('pending');
+      expect((await mr.position(game.gameId, spread, SPREAD_LINE, 1)).risk).toBe(A_CENT_AT_204);
+      await mr.serve(game.key, { spread: REPRICED });
+      const moved = mr.events(maker).length;
+      await maker.pass();
+      const answer = stopAnswersOf(moved, b.orderHash);
+      console.log(`# the price move's answer for B: ${JSON.stringify(answer.map((e) => [e.status, e.handOff]))}`);
+      expect(answer).toHaveLength(1);
+      expect(answer[0]).toMatchObject({ status: 'stopped', handOff: { txHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
+      const txHash = (answer[0]?.handOff as { txHash: Hex }).txHash;
+      expect(BigInt((await receiptOnceMined(mr.rig, txHash)).blockNumber)).toBeGreaterThan(below);
+      maker = await mr.restart(maker);
+      expect(storedOf(b.orderHash)).toMatchObject({ state: 'handedOff', handOffTx: txHash, handOffFinal: false });
+      const restarted = mr.events(maker).length;
+      for (let i = 0; i < 2; i++) {
+        await mr.rig.mine(1);
+        await maker.pass();
+      }
+      console.log(`# above F, after the restart: B signed ${JSON.stringify(signedOnSide(restarted, game.gameId, 1).map(String))}, A signed ${JSON.stringify(signedOnSide(restarted, game.gameId, 0).map(String))}`);
+      expect(stopAnswersOf(restarted, b.orderHash)).toEqual([]);
+      expect(signedOnSide(restarted, game.gameId, 1)).toEqual([]);
+      expect(signedOnSide(restarted, game.gameId, 0)).toEqual([[SPREAD_LINE, size]]);
+      expect(storedOf(b.orderHash)).toMatchObject({ state: 'handedOff', handOffTx: txHash, handOffFinal: false });
+    } finally {
+      mr.stack.proxy.setFinal(null);
+      mr.stack.proxy.finalFollows(0n);
+      mr.finalLag(0n);
+    }
+    await mr.rig.mine(1);
+    const shown = mr.events(maker).length;
+    await maker.pass();
+    console.log(`# the pass that shows the Cross final: B signed ${JSON.stringify(signedOnSide(shown, game.gameId, 1).map(String))}`);
+    expect(storedOf(b.orderHash)).toBeUndefined();
+    expect(signedOnSide(shown, game.gameId, 1)).toEqual([[SPREAD_LINE, size - A_CENT_AT_204]]);
   });
 });

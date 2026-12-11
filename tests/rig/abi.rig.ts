@@ -61,6 +61,7 @@ describe('the ABI fragments against the compiled artifacts at the pin', () => {
     for (const [file, name] of artifacts) {
       it(`${what}: every fragment is in ${name}'s ABI, the same`, () => {
         const theirs = artifact(file, name) as readonly Item[];
+        expect((mine as readonly Item[]).length).toBeGreaterThan(0);
         for (const item of mine as readonly Item[]) {
           if (name.startsWith('I') && item.type === 'error' && !theirs.some((t) => t.type === 'error')) continue;
           const candidates = theirs.filter((t) => t.type === item.type && t.name === item.name).map(shape);

@@ -1,0 +1,894 @@
+import { orderHash, packNonce, signOrder, signStop, type OspexOrder, type TypedDataSigner } from '@ospex/rules';
+import { getAddress, type Address, type Hex } from 'viem';
+
+import { GAME_STATUS, type BettingSet, type Fill, type GameIdentity, type LineKey } from '../chain/index.js';
+import { orderToWire, type CourierClient, type HandOff, type OrderRecord, type PostAnswer, type StopResult } from '../courier/index.js';
+import type { OperationRead } from '../hold/journal.js';
+import { HAND_STEP, judgeHold } from '../hold/release.js';
+import { budgetOf, capMessage, consumedSinceTrip, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
+import { filledByHash, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
+import { checkMoney } from '../policy/money.js';
+import type { Market, MarketPrice } from '../policy/price.js';
+import { chooseLowest, type TieAnswer, type Tied } from '../policy/tie.js';
+import { printLifecycle, type EventWriter } from '../records/index.js';
+import type { Settings } from '../settings/index.js';
+import { recordDropped, recordFills, type MakerState, type StoredReservation, type StoredTrip } from '../state/v3/index.js';
+import type { PhaseOutcome } from './budget.js';
+import { asReservation, bookOf, decide, isOnMarket, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type StopReason, type Want, type WantKind } from './decide.js';
+import { runReport, type Episodes } from './episodes.js';
+import { readInventory } from './inventory.js';
+import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
+import { distinctLines, lineOfPrice, priceGame } from './markets.js';
+import type { BlockMark, ReadInput, ReadResult } from './reads.js';
+import { fillSettlement, marketKey, OUTCOME, type MarketAt } from './settle.js';
+
+/** The courier as the pass uses it: post, stop, a record by hash, a game's and a market's pages, and the status. */
+export type CourierPort = Pick<CourierClient, 'post' | 'stop' | 'record' | 'bookGame' | 'bookMarket' | 'status'>;
+
+/** What a pass needs from outside: the settings and set, the typed-data signer, the courier, the read phase, the records. */
+export interface PassDeps {
+  settings: Settings;
+  set: BettingSet;
+  signer: TypedDataSigner;
+  courier: CourierPort;
+  /** Runs one read phase under the pass's budget, from the pass's start on the monotonic clock. */
+  read: (input: ReadInput, started: number) => Promise<PhaseOutcome>;
+  writer: EventWriter;
+  episodes: Episodes;
+  save: (state: MakerState) => void;
+  /** The operation journal's current operation for a hold: read, never written, by the maker. */
+  journal: (holdId: string) => OperationRead;
+  /** The fill identities the event log holds. */
+  logged: Set<string>;
+  now: () => Date;
+  monotonic: () => number;
+  out: { write(text: string): unknown };
+}
+
+/** A market's last priced numbers, with its game and when the maker read them. */
+export interface PriceSeen {
+  gameId: bigint;
+  price: Extract<MarketPrice, { kind: 'priced' }>;
+  readAtMs: number;
+}
+
+/** The start's stops: whether the book's inventory is read, and the hashes the start stops that still have no answer. */
+export interface StartStops {
+  inventory: 'pending' | 'done';
+  /** Every hash the start stops, by lowercase hash, until its stop has a known answer. */
+  open: Set<string>;
+  /** Hashes the book lists for the account that the state does not hold, by lowercase hash. */
+  unknown: Map<string, Hex>;
+}
+
+/** What the loop keeps between passes in memory: never a reason to sign, only to wait, to order or to skip a repeat. */
+export interface LoopMemory {
+  passId: number;
+  /** The highest header a pass has used: headers never go backwards. */
+  lastHeader: bigint;
+  /** The newest courier block the maker has seen: a post's received block or a book page's block. */
+  watermark: bigint;
+  identities: Map<bigint, GameIdentity>;
+  /** Each game's last decided tie: tied or not. A row that could not be read keeps it. */
+  tied: Map<bigint, boolean>;
+  /** Each game's last feed earliest start, in seconds. */
+  matchTimes: Map<bigint, bigint>;
+  /** Each market's last priced numbers, by game and market, while its game is on the open list. */
+  prices: Map<string, PriceSeen>;
+  /** Each market's refusals as last recorded, by game and market: recorded again only when they change. */
+  refused: Map<string, string>;
+  /** A side that lost a clock race, with the header that lost: signed again only from a newer one. */
+  lostRace: Map<string, bigint>;
+  /** Hashes stopped, ended or refused, with their expiry: never signed again while they could still be made. */
+  spent: Map<string, bigint>;
+  /** The games known to have ended, each with its status at the end. */
+  ended: Map<bigint, number>;
+  /** The market sides whose quotes were stopped to be replaced, with why, until a quote is signed there. */
+  replacing: Map<string, WantKind>;
+  /** The orders signed by this process whose post has no known answer, by hash: replayed as they are, never re-signed. */
+  signatures: Map<string, { order: OspexOrder; signature: Hex }>;
+  /** Hashes a stop refused: a fault in the maker's records, counted until their expiry and never sent in a stop again. */
+  stopRefused: Set<string>;
+  /** The lines recorded done. */
+  doneLines: Set<string>;
+  /** The start's stops, made at each process's first complete pass: nothing is signed until each is answered. */
+  start: StartStops;
+}
+
+export function freshMemory(): LoopMemory {
+  return {
+    passId: 0,
+    lastHeader: 0n,
+    watermark: 0n,
+    identities: new Map(),
+    tied: new Map(),
+    matchTimes: new Map(),
+    prices: new Map(),
+    refused: new Map(),
+    lostRace: new Map(),
+    spent: new Map(),
+    ended: new Map(),
+    replacing: new Map(),
+    signatures: new Map(),
+    stopRefused: new Set(),
+    doneLines: new Set(),
+    start: { inventory: 'pending', open: new Set(), unknown: new Map() },
+  };
+}
+
+/** A pass's account of itself, for the loop. `waitFor` is the courier block a replacement waits for, or null. */
+export interface PassReport {
+  kind: 'complete' | 'incomplete';
+  detail: string;
+  waitFor: bigint | null;
+  stopped: number;
+  signed: number;
+  posted: number;
+}
+
+/** The statuses at which a game has ended: scored, voided or released. */
+const ENDED: ReadonlySet<number> = new Set([GAME_STATUS.scored, GAME_STATUS.voided, GAME_STATUS.released]);
+
+/** Micro-seconds in a second: the feed's instants are in micro-seconds. */
+const MICROS = 1_000_000n;
+
+/** The final block before any is seen: below every block, so every fill is above it. */
+const NO_FINAL_BLOCK = -1n;
+
+/** The markets in the order a game's prices are read. */
+const MARKET_ORDER: readonly Market[] = ['moneyline', 'spread', 'total'];
+
+const lower = (h: Hex): string => h.toLowerCase();
+const sideKeyOf = (line: LineKey, side: number): string => `${lineId(line)}:${side}`;
+
+/** A kept trip as the cap reads it, from the state. */
+export function tripOf(stored: StoredTrip | null): CapTrip | null {
+  if (stored === null) return null;
+  return {
+    threshold: stored.threshold,
+    matchedAtTrip: stored.matchedAtTrip,
+    residualAtTrip: stored.residualAtTrip,
+    tripBlock: { number: stored.tripBlockNumber, hash: stored.tripBlockHash },
+    allotments: new Map(stored.allotments.map((a) => [a.key, a.amount])),
+  };
+}
+
+/** A trip as the state keeps it. */
+export function storedTrip(trip: CapTrip): StoredTrip {
+  return {
+    threshold: trip.threshold,
+    matchedAtTrip: trip.matchedAtTrip,
+    residualAtTrip: trip.residualAtTrip,
+    tripBlockNumber: trip.tripBlock.number,
+    tripBlockHash: trip.tripBlock.hash,
+    allotments: [...trip.allotments].map(([key, amount]) => ({ key, amount })),
+  };
+}
+
+/** A courier record's state for the ledger: resting is live; any end is stopped, never live. */
+export function stateOfRecord(record: OrderRecord): StoredReservation['state'] {
+  return record.ended === null && record.state === 'resting' ? 'live' : 'stopped';
+}
+
+/** A stop's result for the ledger: a known stop with no hand-off is stopped, with one handed off; a refusal stays stopping. */
+export function stateOfStop(result: StopResult): StoredReservation['state'] {
+  if (result.status === 'refused') return 'stopping';
+  return result.handOff === null ? 'stopped' : 'handedOff';
+}
+
+/** A block named by number and hash, as text for an event. */
+function blockText(block: { number: bigint; hash: Hex } | null): { number: string; hash: Hex } | null {
+  return block === null ? null : { number: block.number.toString(), hash: block.hash };
+}
+
+/** A stop's hand-off, as text for an event. */
+function handOffText(handOff: HandOff | null): Record<string, unknown> | null {
+  return handOff === null ? null : { txHash: handOff.txHash, state: handOff.state, bet: handOff.bet, block: blockText(handOff.block) };
+}
+
+/**
+ * One pass, in this order: the courier's published reporters; the read phase under its budget; the header
+ * order; the fills; the reservations reconciled and released; the tie and the prices; the cap at the reconciled cut;
+ * the decision; the stops and their answers; every signature signed and recorded before the first post; the posts and
+ * their answers; then a courier block seen after the stops' answers, for the immediate pass. An unreadable status, an
+ * incomplete read or a header behind signs nothing, sends the stops still unanswered again, and keeps every counted
+ * signature counted.
+ */
+export async function runPass(state0: MakerState, memory: LoopMemory, deps: PassDeps): Promise<{ state: MakerState; report: PassReport }> {
+  memory.passId += 1;
+  const started = deps.monotonic();
+  const work = new PassWork(state0, memory, deps);
+  const status = await deps.courier.status();
+  if (status.kind !== 'status') {
+    deps.episodes.notWorking('courier', `the status read was ${status.kind}`);
+    return work.incomplete(`the courier's status: ${status.kind}`);
+  }
+  deps.episodes.working('courier');
+  const phase = await deps.read(work.readInput(status.reporters), started);
+  if (phase.kind === 'incomplete') {
+    deps.episodes.notWorking('chain', `${phase.detail} (${phase.elapsedMs} ms)`);
+    return work.incomplete(phase.detail);
+  }
+  const r = phase.result;
+  if (r.H.number < memory.lastHeader || r.H.number < memory.watermark) {
+    deps.episodes.notWorking('chain', `the header ${r.H.number} is behind the last header ${memory.lastHeader} or the courier's block ${memory.watermark}`);
+    return work.incomplete('the header is behind');
+  }
+  deps.episodes.working('chain');
+  return work.complete(r);
+}
+
+/** A signature made this pass, waiting for its post. */
+interface Signed {
+  stored: StoredReservation;
+  order: OspexOrder;
+  signature: Hex;
+}
+
+/** One pass's work, on its own copy of the reservations, saved whole at each step that changes them. */
+class PassWork {
+  state: MakerState;
+  res: StoredReservation[];
+  readonly #memory: LoopMemory;
+  readonly #deps: PassDeps;
+  /** The newest courier block seen after the last stop's or end's answer this pass, or null. */
+  #blockAfterAnswers: bigint | null = null;
+  /** Whether a stop this pass, of a quote to be replaced, was answered. */
+  #replacedAnswered = false;
+  /** The hold's current operation, read once from the journal for this pass; null where there is no hold. */
+  readonly #operation: OperationRead | null;
+
+  constructor(state: MakerState, memory: LoopMemory, deps: PassDeps) {
+    this.state = state;
+    this.res = [...state.reservations];
+    this.#memory = memory;
+    this.#deps = deps;
+    this.#operation = state.hold === null ? null : deps.journal(state.hold.id);
+  }
+
+  /** The read phase's input, from the state and the loop's memory. */
+  readInput(published: Address[]): ReadInput {
+    const s = this.state;
+    const finalNumber = s.finalSeen?.number ?? NO_FINAL_BLOCK;
+    const fillsOpen = s.fills.filter((f) => f.canonical && !this.#memory.ended.has(f.fill.gameId));
+    const openBlocks = new Map<string, BlockMark>();
+    for (const f of s.fills) if (f.canonical && f.fill.blockNumber > finalNumber) openBlocks.set(lower(f.fill.blockHash), { number: f.fill.blockNumber, hash: f.fill.blockHash });
+    return {
+      passId: this.#memory.passId,
+      set: this.#deps.set,
+      account: this.#deps.settings.account,
+      cursorNext: s.cursor.next,
+      finalSeen: s.finalSeen,
+      trackedGames: [...new Set([...s.reservations.map((x) => x.gameId), ...fillsOpen.map((f) => f.fill.gameId)])],
+      heldLines: distinctLines([...s.reservations.map(lineOfStored), ...fillsOpen.map((f) => lineOfFill(f.fill))]),
+      pricedLines: distinctLines([...this.#memory.prices.values()].map((seen) => lineOfPrice(this.#deps.set, seen.gameId, seen.price))),
+      openFillBlocks: [...openBlocks.values()],
+      identities: [...this.#memory.identities.values()],
+      published,
+      marginBps: this.#deps.settings.marginBps,
+      holdTx: this.#operation?.kind === 'recorded' ? this.#operation.txHash : null,
+      handOffTxs: s.reservations.flatMap((x) => (x.state === 'handedOff' && x.handOffTx !== null ? [x.handOffTx] : [])),
+      settling: this.#settling(),
+    };
+  }
+
+  /** The ended games with canonical fills whose `gameEnded` line is not written yet, each with those fills. */
+  #unsettled(): Array<{ gameId: bigint; status: number; fills: Fill[] }> {
+    const done = new Set(this.state.settled.map((s) => s.gameId));
+    const out: Array<{ gameId: bigint; status: number; fills: Fill[] }> = [];
+    for (const [gameId, status] of this.#memory.ended) {
+      if (done.has(gameId)) continue;
+      const fills = this.state.fills.filter((f) => f.canonical && f.fill.gameId === gameId).map((f) => f.fill);
+      if (fills.length > 0) out.push({ gameId, status, fills });
+    }
+    return out;
+  }
+
+  /** The markets whose outcome the next read asks: those of scored games with fills not yet settled, each once. */
+  #settling(): MarketAt[] {
+    const markets = new Map<string, MarketAt>();
+    for (const g of this.#unsettled()) {
+      if (g.status !== GAME_STATUS.scored) continue;
+      for (const f of g.fills) markets.set(marketKey(f), { gameId: f.gameId, scorer: f.scorer, lineTicks: f.lineTicks });
+    }
+    return [...markets.values()];
+  }
+
+  /**
+   * Each ended game's settlement, written once: a scored game's fills on their markets' outcomes read at the final
+   * tip, a voided or released game's fills as Void, zero net. A game whose every market has no outcome yet waits for a
+   * later pass. The line is written before the game is kept as settled in the state.
+   */
+  #settleGames(r: ReadResult): void {
+    const outcomes = new Map(r.outcomes.map((o) => [marketKey(o), o.outcome]));
+    const added: MakerState['settled'] = [];
+    for (const g of this.#unsettled()) {
+      const outcomeOf = (f: Fill): number | null => (g.status === GAME_STATUS.scored ? (outcomes.get(marketKey(f)) ?? null) : OUTCOME.void);
+      const rows = g.fills.map((f) => {
+        const outcome = outcomeOf(f);
+        return { f, outcome, settled: outcome === null ? null : fillSettlement(f, outcome) };
+      });
+      if (rows.some((x) => x.settled === null)) continue;
+      this.#deps.writer.write('gameEnded', {
+        gameId: g.gameId.toString(),
+        status: g.status,
+        finalTip: r.finalTip.number.toString(),
+        fills: rows.map(({ f, outcome, settled }) => ({
+          identity: fillIdentity(f),
+          scorer: f.scorer,
+          lineTicks: f.lineTicks,
+          positionType: f.makerPositionType,
+          outcome,
+          result: settled?.result ?? null,
+          net: settled?.net.toString() ?? null,
+        })),
+      });
+      added.push({ gameId: g.gameId });
+    }
+    if (added.length > 0) this.state = { ...this.state, settled: [...this.state.settled, ...added] };
+  }
+
+  /** An incomplete pass: the stops still unanswered are sent again, and nothing is signed. */
+  async incomplete(detail: string): Promise<{ state: MakerState; report: PassReport }> {
+    const hold = this.state.hold;
+    if (hold !== null) this.#deps.episodes.recordsHeld(hold.id, hold.lastRead ?? 'nothing read yet');
+    const stopped = await this.sendStops([]);
+    await this.blockAfterStops();
+    return { state: this.state, report: { kind: 'incomplete', detail, waitFor: null, stopped, signed: 0, posted: 0 } };
+  }
+
+  /** A complete pass, from its read. */
+  async complete(r: ReadResult): Promise<{ state: MakerState; report: PassReport }> {
+    const m = this.#memory;
+    const { settings, set } = this.#deps;
+    m.lastHeader = r.H.number;
+    for (const g of r.identities) m.identities.set(g.gameId, g);
+    for (const g of r.cut.offList) if (ENDED.has(g.status)) m.ended.set(g.gameId, g.status);
+    for (const [hash, expiry] of m.spent) if (expiry <= r.H.timestamp) m.spent.delete(hash);
+    this.#recordFills(r);
+    this.#settleGames(r);
+    await this.#reconcile(r);
+    const startStops = await this.#startInventory(r);
+    this.#hold(r);
+    const chosen = this.#tieAndPrice(r);
+    const trip = this.#cap(r);
+    const decision = decide(
+      {
+        set,
+        life: settings.life,
+        passSeconds: settings.passSeconds,
+        lineThreshold: settings.lineThreshold,
+        hTime: r.H.timestamp,
+        finalTipNumber: r.finalTip.number,
+        cut: r.cut,
+        chosen,
+        untied: this.#untied(r),
+        reservations: this.res,
+        fills: this.state.fills,
+        replacing: m.replacing,
+      },
+      this.#counted(),
+    );
+    for (const line of decision.done) this.#lineDone(line);
+    const starting = new Set(startStops.map((s) => lower(s.hash)));
+    const stopped = await this.sendStops([...decision.stops.filter((s) => !starting.has(lower(s.hash))), ...startStops]);
+    const signed = await this.#signAll(r, decision.wants, trip);
+    const posted = await this.#postAll(r, signed);
+    const block = await this.blockAfterStops();
+    this.state = { ...this.state, finalSeen: { number: r.finalTip.number, hash: r.finalTip.hash }, reservations: this.res };
+    this.#deps.save(this.state);
+    const waitFor = this.#replacedAnswered ? block : null;
+    return { state: this.state, report: { kind: 'complete', detail: '', waitFor, stopped, signed: signed.length, posted } };
+  }
+
+  /** Every signature that can still fill, as the ledger counts it, its fills rebuilt from the canonical fills. */
+  #counted(): Reservation[] {
+    const filled = filledByHash(this.state.fills);
+    return this.res.map((s) => asReservation(s, filled.get(lower(s.orderHash)) ?? 0n));
+  }
+
+  #save(): void {
+    this.state = { ...this.state, reservations: this.res };
+    this.#deps.save(this.state);
+  }
+
+  #set(hash: Hex, change: Partial<StoredReservation>): void {
+    this.res = this.res.map((s) => (lower(s.orderHash) === lower(hash) ? { ...s, ...change } : s));
+  }
+
+  #drop(hash: Hex, expiry: bigint): void {
+    this.res = this.res.filter((s) => lower(s.orderHash) !== lower(hash));
+    this.#memory.spent.set(lower(hash), expiry);
+    this.#memory.signatures.delete(lower(hash));
+  }
+
+  /** The fills of a pass: dropped blocks marked first, then the fills read recorded before the cursor moves, then finality. */
+  #recordFills(r: ReadResult): void {
+    const { writer, logged, now, save } = this.#deps;
+    const fillDeps = { writer, logged, now, save };
+    let state = this.state;
+    const dropped = r.blocks.filter((b) => !b.onChain);
+    let next = r.cursorNext;
+    if (dropped.length > 0) {
+      const commonCut = dropped.reduce((low, b) => (b.number < low ? b.number : low), r.H.number) - 1n;
+      const gone = new Set(dropped.map((b) => `${b.number}:${lower(b.hash)}`));
+      state = recordDropped(state, commonCut, (n, h) => !gone.has(`${n}:${lower(h)}`), fillDeps);
+      if (commonCut + 1n < next) next = commonCut + 1n;
+    }
+    for (const s of r.skipped) writer.write('skip', { identity: fillIdentity(s), orderHash: s.orderHash, takingOrderHash: s.takingOrderHash, reason: s.reason, blockNumber: s.blockNumber.toString() });
+    const finalBefore = state.finalSeen?.number ?? NO_FINAL_BLOCK;
+    state = recordFills(state, r.matched, next, fillDeps);
+    for (const f of state.fills) {
+      const n = f.fill.blockNumber;
+      if (f.canonical && n > finalBefore && n <= r.finalTip.number) writer.write('fillFinal', { identity: fillIdentity(f.fill), finalTip: r.finalTip.number.toString() });
+    }
+    this.state = { ...state, reservations: this.res };
+  }
+
+  /**
+   * Each post with no known answer is read back by its hash; a 404 resolves nothing, and an order this process signed
+   * is then posted again as it is, under the same hash. Then each reservation released at this cut, or wholly filled,
+   * leaves the ledger.
+   */
+  async #reconcile(r: ReadResult): Promise<void> {
+    const { courier } = this.#deps;
+    this.res = this.res.map((s) => (s.state === 'posting' ? { ...s, state: 'unresolved' } : s));
+    for (const s of this.res.filter((x) => x.state === 'unresolved')) {
+      const answer = await courier.record(s.orderHash);
+      if (answer.kind === 'record') this.#settle(s, stateOfRecord(answer.record));
+      else if (answer.kind === 'stoppedAhead') this.#settle(s, 'stopped');
+      else {
+        const kept = this.#memory.signatures.get(lower(s.orderHash));
+        if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
+      }
+    }
+    const final = new Set(r.handOffsFinal.map(lower));
+    for (const s of this.res) if (s.state === 'handedOff' && s.handOffTx !== null && final.has(lower(s.handOffTx))) this.#set(s.orderHash, { handOffFinal: true });
+    const view = { headerNumber: r.H.number, finalTipTime: r.finalTip.timestamp, finalVersion: r.cut.versionAtFinalTip };
+    for (const c of this.#counted()) {
+      if (isReleased(c, view) || (remaining(c) === 0n && c.state !== 'unresolved')) this.#drop(c.orderHash, c.expiry);
+    }
+    this.#save();
+  }
+
+  /** A signature whose post is now answered: live, or ended and never live. */
+  #settle(s: StoredReservation, state: StoredReservation['state']): void {
+    this.#set(s.orderHash, { state, courierBlockAfterStop: null });
+    this.#memory.signatures.delete(lower(s.orderHash));
+    if (state !== 'live') {
+      this.#memory.spent.set(lower(s.orderHash), s.expiry);
+      this.#blockAfterAnswers = null;
+    }
+  }
+
+  /**
+   * At a process's first complete pass: the book's inventory for every open game and every game the state holds. Each
+   * quote the state holds live, or the book lists, is stopped; each listed hash the state does not hold is kept apart and
+   * stopped with them. Each of those, and each quote already stopping, must have a known answer before anything is
+   * signed. An inventory not read whole is tried again at the next complete pass. Returns the state's quotes to stop.
+   */
+  async #startInventory(r: ReadResult): Promise<Array<{ hash: Hex; reason: StopReason }>> {
+    const m = this.#memory;
+    if (m.start.inventory === 'done') return [];
+    const { courier, settings, writer, out } = this.#deps;
+    const games = [...new Set([...r.cut.openGames.map((g) => g.gameId), ...this.res.map((s) => s.gameId)])];
+    const inventory = await readInventory(courier, games, settings.account);
+    if (inventory.block > m.watermark) m.watermark = inventory.block;
+    if (inventory.kind === 'incomplete') {
+      writer.write('startStops', { state: 'incomplete', detail: inventory.detail, pages: inventory.pages });
+      return [];
+    }
+    m.start.inventory = 'done';
+    const listed = new Set(inventory.quotes.map((q) => lower(q.hash)));
+    const held = new Set(this.res.map((s) => lower(s.orderHash)));
+    for (const q of inventory.quotes) if (!held.has(lower(q.hash))) m.start.unknown.set(lower(q.hash), q.hash);
+    const own = this.res.filter((s) => s.state === 'live' || listed.has(lower(s.orderHash)));
+    const stopping = this.res.filter((s) => s.state === 'stopping');
+    for (const s of [...own, ...stopping]) m.start.open.add(lower(s.orderHash));
+    for (const k of m.start.unknown.keys()) m.start.open.add(k);
+    writer.write('startStops', { state: 'read', listed: inventory.quotes.length, fromRecords: own.length + stopping.length, unknown: m.start.unknown.size, pages: inventory.pages, block: inventory.block.toString() });
+    printLifecycle('stops at start', `${m.start.open.size} quotes to stop, from ${inventory.pages} book pages`, out);
+    return own.map((s) => ({ hash: s.orderHash, reason: 'start' as const }));
+  }
+
+  /** Whether the start's stops are done: the inventory read whole, and every start stop answered. */
+  #startDone(): boolean {
+    return this.#memory.start.inventory === 'done' && this.#memory.start.open.size === 0;
+  }
+
+  /**
+   * The hold after lost records, judged at this cut from its current operation. It is written when it begins, with the
+   * version at its first coherent final cut and the one hand step. Each new reading of its operation is written once,
+   * and reported once where the step may run again or reconciliation is required; the hold is reported daily while it
+   * lasts. Only the whole joined proof ends it: the verified cancel recorded, the hold cleared and saved, and resumed
+   * reported once, all before any signature.
+   */
+  #hold(r: ReadResult): void {
+    const hold = this.state.hold;
+    if (hold === null) return;
+    const { set, settings, writer, episodes } = this.#deps;
+    if (hold.lastRead === null) writer.write('recordsLost', { holdId: hold.id, version: r.cut.versionAtFinalTip.toString(), finalTip: blockText(r.finalTip), step: HAND_STEP });
+    const cut = { H: r.H, finalTip: r.finalTip, versionAtH: r.cut.versionAtH, versionAtFinalTip: r.cut.versionAtFinalTip };
+    const verdict = judgeHold(hold.id, this.#operation ?? { kind: 'none' }, r.handStep, cut, set, settings.account);
+    if (verdict.kind === 'released') {
+      writer.write('holdOperationEnded', { holdId: hold.id, n: verdict.n, txHash: verdict.txHash, block: blockText(verdict.block), versionSet: verdict.versionSet.toString(), H: blockText(r.H), finalTip: blockText(r.finalTip) });
+      this.state = { ...this.state, hold: null };
+      this.#save();
+      writer.write('resumed', { holdId: hold.id, txHash: verdict.txHash, block: blockText(verdict.block) });
+      episodes.recordsReleased(hold.id, `hold ${hold.id} ended by ${verdict.txHash} in block ${verdict.block.number}`);
+      return;
+    }
+    const reading = `${verdict.branch}: ${verdict.reason}`;
+    if (reading !== hold.lastRead) {
+      writer.write('holdOperationRead', { holdId: hold.id, n: verdict.n, branch: verdict.branch, reason: verdict.reason });
+      this.state = { ...this.state, hold: { ...hold, lastRead: reading } };
+      this.#save();
+      if (verdict.branch === 'runAgain') runReport(settings.reportCommand, 'held', `hold ${hold.id}: ${verdict.reason}; run the step again`, writer);
+      if (verdict.branch === 'reconcile') runReport(settings.reportCommand, 'held', `hold ${hold.id}: ${verdict.reason}; reconciliation required`, writer);
+    }
+    episodes.recordsHeld(hold.id, reading);
+  }
+
+  /** The tie's verdicts recorded where they changed; the feed's starts and numbers kept; the games the pass quotes. */
+  #tieAndPrice(r: ReadResult): ChosenGame[] {
+    const m = this.#memory;
+    const { writer, episodes, settings } = this.#deps;
+    const tied = r.ties.filter((t): t is Tied => t.kind === 'tied');
+    const { chosen, copies } = chooseLowest(tied);
+    const chosenIds = new Set(chosen.values());
+    const verdicts: TieAnswer[] = [...r.ties.filter((t) => t.kind === 'refused'), ...tied.filter((t) => chosenIds.has(t.gameId)), ...copies];
+    for (const t of verdicts) {
+      if (t.kind !== 'tied' && t.kind !== 'refused') continue;
+      const now = t.kind === 'tied';
+      const before = m.tied.get(t.gameId);
+      if (before === now) continue;
+      m.tied.set(t.gameId, now);
+      if (t.kind === 'tied') writer.write('gameTied', { gameId: t.gameId.toString(), key: t.key, chain: t.chain, feed: t.feed });
+      else writer.write(before === true ? 'gameUntied' : 'gameRefused', { gameId: t.gameId.toString(), refusal: t.refusal, chain: t.chain, feed: t.feed });
+    }
+    for (const t of r.matchTimes) m.matchTimes.set(t.gameId, t.matchTime.epochMicros / MICROS);
+    const readAtMs = this.#deps.now().getTime();
+    let failed = 0;
+    for (const o of r.odds) {
+      if (o.answer.kind !== 'odds') {
+        if (o.answer.kind !== 'notFound') failed += 1;
+        continue;
+      }
+      for (const p of priceGame(o.answer, settings.marginBps)) {
+        if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { gameId: o.gameId, price: p, readAtMs });
+        this.#recordRefusals(o.gameId, p);
+      }
+    }
+    if (failed > 0) episodes.notWorking('feed', `${failed} odds reads failed`);
+    else if (r.odds.length > 0) episodes.working('feed');
+    const open = new Set(r.cut.openGames.map((g) => g.gameId));
+    for (const [key, seen] of m.prices) if (!open.has(seen.gameId)) m.prices.delete(key);
+    const out: ChosenGame[] = [];
+    for (const open of r.cut.openGames) {
+      const matchTime = m.matchTimes.get(open.gameId);
+      if (m.tied.get(open.gameId) !== true || matchTime === undefined) continue;
+      const prices = MARKET_ORDER.map((k) => m.prices.get(`${open.gameId}:${k}`)?.price).filter((p): p is PriceSeen['price'] => p !== undefined);
+      out.push({ gameId: open.gameId, start: open.start, matchTime, prices });
+    }
+    return out;
+  }
+
+  /**
+   * A market refused, or a side of a priced market not quoted, recorded with the numbers as served: once, and again
+   * only when the refusals change.
+   */
+  #recordRefusals(gameId: bigint, p: MarketPrice): void {
+    const key = `${gameId}:${p.market}`;
+    const refusals =
+      p.kind === 'refused'
+        ? [{ side: null, reason: p.reason, tick: null }]
+        : p.sides.flatMap((s) => (s.kind === 'noQuote' ? [{ side: s.side, reason: s.reason, tick: s.tick }] : []));
+    if (refusals.length === 0) {
+      this.#memory.refused.delete(key);
+      return;
+    }
+    const seen = JSON.stringify({ refusals, served: p.served });
+    if (this.#memory.refused.get(key) === seen) return;
+    this.#memory.refused.set(key, seen);
+    for (const r of refusals) this.#deps.writer.write('priceRefused', { gameId: gameId.toString(), market: p.market, ...r, served: p.served });
+  }
+
+  /** The games whose quotes stop: decided not tied, or off the open list. */
+  #untied(r: ReadResult): bigint[] {
+    const open = new Set(r.cut.openGames.map((g) => g.gameId));
+    return [...new Set(this.res.map((s) => s.gameId))].filter((g) => !open.has(g) || this.#memory.tied.get(g) === false);
+  }
+
+  /** A line done at the threshold: written once. */
+  #lineDone(line: LineKey): void {
+    const id = lineId(line);
+    if (this.#memory.doneLines.has(id)) return;
+    this.#memory.doneLines.add(id);
+    this.#deps.writer.write('lineDone', { gameId: line.gameId.toString(), scorer: line.scorer, lineTicks: line.lineTicks });
+  }
+
+  #books(r: ReadResult, counted: readonly Reservation[]): LineBook[] {
+    return r.cut.lines.map((l) => lineBookAt(l, this.state.fills, r.finalTip.number, counted));
+  }
+
+  /** The cap at the reconciled cut, before any posting decision: tripped and kept, held, released, or clear. */
+  #cap(r: ReadResult): CapTrip | null {
+    const { settings, writer, set, out } = this.#deps;
+    const counted = this.#counted();
+    const matched = matchedTotal(this.#books(r, counted), (g) => this.#memory.ended.has(g));
+    const kept = tripOf(this.state.capTrip);
+    const answer = evaluateCap(matched, settings.cap, kept, () => freezeTrip(settings.cap, matched, { number: r.H.number, hash: r.H.hash }, counted));
+    if (answer.kind === 'clear') return null;
+    if (answer.kind === 'releases') {
+      this.state = { ...this.state, capTrip: null };
+      this.#save();
+      writer.write('capReleased', { matched: answer.matched.toString(), threshold: answer.trip.threshold.toString() });
+      runReport(settings.reportCommand, 'cap released', `matched ${answer.matched} under ${answer.trip.threshold}`, writer);
+      return null;
+    }
+    if (answer.kind === 'trips') {
+      this.state = { ...this.state, capTrip: storedTrip(answer.trip) };
+      this.#save();
+      const message = capMessage(answer.trip, set.coinDecimals);
+      writer.write('capHeld', { matchedAtTrip: answer.trip.matchedAtTrip.toString(), threshold: answer.trip.threshold.toString(), residualAtTrip: answer.trip.residualAtTrip.toString(), message });
+      printLifecycle('cap held', message, out);
+      runReport(settings.reportCommand, 'cap held', message, writer);
+    }
+    return answer.trip;
+  }
+
+  /**
+   * The stops. Each newly stopped quote is marked stopping and saved before its stop goes; then every stopping hash a
+   * stop has not refused is sent, in stops of at most a hundred. A result of a known kind with no hand-off is stopped,
+   * with one handed off. A refusal is recorded and its hash stays counted until its expiry, never sent again. Any
+   * other answer leaves the hash stopping, to be sent again at the next pass.
+   */
+  async sendStops(fresh: ReadonlyArray<{ hash: Hex; reason: StopReason }>): Promise<number> {
+    const { settings, set, signer, courier, writer } = this.#deps;
+    const m = this.#memory;
+    const reasons = new Map<string, StopReason>(fresh.map((f) => [lower(f.hash), f.reason]));
+    for (const k of m.start.unknown.keys()) reasons.set(k, 'start');
+    for (const f of fresh) {
+      const s = this.res.find((x) => lower(x.orderHash) === lower(f.hash));
+      if (s === undefined) continue;
+      this.#set(f.hash, { state: 'stopping' });
+      if (isReplaced(f.reason)) m.replacing.set(marketSideKey(s.gameId, s.scorer, sideOf(s)), f.reason === 'resign' ? 'resign' : 'move');
+    }
+    const unknown = [...m.start.unknown.values()].filter((h) => !m.stopRefused.has(lower(h)));
+    const hashes = [...this.res.filter((s) => s.state === 'stopping' && !m.stopRefused.has(lower(s.orderHash))).map((s) => s.orderHash), ...unknown];
+    if (hashes.length === 0) return 0;
+    this.#save();
+    let answered = 0;
+    for (let i = 0; i < hashes.length; i += STOP_BATCH) {
+      const batch = hashes.slice(i, i + STOP_BATCH);
+      const signature = await signStop(settings.account, batch, set.chainId, set.relay, signer);
+      const answer = await courier.stop(settings.account, batch, signature);
+      if (answer.kind !== 'answered') {
+        writer.write('stopAnswer', { hashes: batch, answer: answer.kind, status: answer.kind === 'notSent' ? null : answer.status, code: answer.kind === 'refused' ? answer.code : null });
+        continue;
+      }
+      for (const result of answer.results) {
+        const why = reasons.get(lower(result.hash)) ?? 'again';
+        m.start.open.delete(lower(result.hash));
+        const wasUnknown = m.start.unknown.delete(lower(result.hash));
+        if (result.status === 'refused') {
+          m.stopRefused.add(lower(result.hash));
+          writer.write('stopAnswer', { hash: result.hash, status: result.status, code: result.code, reason: why });
+          continue;
+        }
+        if (wasUnknown) {
+          answered += 1;
+          writer.write('stopAnswer', { hash: result.hash, status: result.status, reason: why, handOff: handOffText(result.handOff), held: false });
+          continue;
+        }
+        const s = this.res.find((x) => lower(x.orderHash) === lower(result.hash));
+        this.#set(result.hash, { state: stateOfStop(result), courierBlockAfterStop: null, handOffTx: result.handOff === null ? null : result.handOff.txHash });
+        if (s !== undefined) m.spent.set(lower(result.hash), s.expiry);
+        answered += 1;
+        this.#blockAfterAnswers = null;
+        if (why !== 'again' && isReplaced(why)) this.#replacedAnswered = true;
+        writer.write('stopAnswer', { hash: result.hash, status: result.status, reason: why, handOff: handOffText(result.handOff) });
+      }
+    }
+    this.#save();
+    return answered;
+  }
+
+  /**
+   * A courier block seen after every stop's and end's answer, for each stopped quote still without one: the received
+   * block of a post admitted after them, or else the block of one game page read now. Returns that block, or null.
+   */
+  async blockAfterStops(): Promise<bigint | null> {
+    const waiting = this.res.filter((s) => s.state === 'stopped' && s.courierBlockAfterStop === null);
+    const first = waiting[0];
+    if (first === undefined) return null;
+    let block = this.#blockAfterAnswers;
+    if (block === null) {
+      const page = await this.#deps.courier.bookGame(first.gameId);
+      if (page.kind !== 'page') return null;
+      block = page.block.number;
+      if (block > this.#memory.watermark) this.#memory.watermark = block;
+    }
+    for (const s of waiting) this.#set(s.orderHash, { courierBlockAfterStop: block });
+    this.#save();
+    return block;
+  }
+
+  /** Whether a want is held at sign time: a stop or a post on its market with no known answer. */
+  #marketPending(line: LineKey): boolean {
+    return this.res.some((s) => isOnMarket(s, line.gameId, line.scorer) && (s.state === 'stopping' || s.state === 'unresolved'));
+  }
+
+  /**
+   * Signs and records every wanted quote before any is posted, in the post order. Before each signature: no hold, the
+   * version final, the relay registered, the header not behind the courier, no lost race at this header, no stop or
+   * post on its market unanswered, the number inside any staleness ceiling, the floor at H, the size from the ledger
+   * with every counted signature in it, the cap's admission and frozen room, and both money checks. The quote's event
+   * is on disk, and its reservation saved, before the next one is sized.
+   */
+  async #signAll(r: ReadResult, wants: readonly Want[], trip: CapTrip | null): Promise<Signed[]> {
+    const { settings, set, signer, writer, episodes } = this.#deps;
+    const m = this.#memory;
+    const out: Signed[] = [];
+    if (this.state.hold !== null || !this.#startDone() || wants.length === 0) return out;
+    if (r.cut.versionAtH !== r.cut.versionAtFinalTip) {
+      episodes.held('version', 'account', { versionAtH: r.cut.versionAtH.toString(), versionAtFinalTip: r.cut.versionAtFinalTip.toString() });
+      return out;
+    }
+    episodes.released('version', 'account');
+    if (!r.cut.registered) {
+      episodes.held('registration', 'relay', { relay: set.relay });
+      return out;
+    }
+    episodes.released('registration', 'relay');
+    const capFills = this.state.fills.filter((f) => f.canonical).map((f) => ({ line: lineOfFill(f.fill), side: f.fill.makerPositionType === 0 ? (0 as const) : (1 as const), makerRisk: f.fill.makerRisk, blockNumber: f.fill.blockNumber }));
+    const consumed = trip === null ? new Map<string, bigint>() : consumedSinceTrip(trip, capFills);
+    const nowMs = this.#deps.now().getTime();
+    for (const want of wants) {
+      if (r.H.number < m.watermark) break;
+      const lost = m.lostRace.get(sideKeyOf(want.line, want.side));
+      if (lost !== undefined && r.H.number <= lost) continue;
+      if (this.#marketPending(want.line)) continue;
+      const marketId = `${want.line.gameId}:${want.market}`;
+      const seen = m.prices.get(marketId);
+      const ageSeconds = seen === undefined ? 0 : Math.floor((nowMs - seen.readAtMs) / MS_PER_SECOND);
+      if (settings.stalenessCeilingSeconds !== null && ageSeconds > settings.stalenessCeilingSeconds) {
+        episodes.held('stale', marketId, { ageSeconds });
+        continue;
+      }
+      episodes.released('stale', marketId);
+      const floor = r.cut.floors.find((f) => lineId(f.line) === lineId(want.line));
+      if (floor === undefined) continue;
+      if (floor.floor > r.H.timestamp) {
+        episodes.held('floor', lineId(want.line), { floor: floor.floor.toString(), hTime: r.H.timestamp.toString() });
+        continue;
+      }
+      episodes.released('floor', lineId(want.line));
+      const counted = this.#counted();
+      const book = bookOf(want.line, r.cut, this.state.fills, counted, r.finalTip.number);
+      if (book === null) continue;
+      let stake = sideRoom(book, want.side, settings.size, settings.directionalLimit);
+      if (trip !== null) {
+        if (!isAdmittedAtCap(trip, want.line, want.side)) continue;
+        const frozen = lotFloor(frozenRoom(trip, budgetOf(want.line, want.side), consumed, counted));
+        if (frozen < stake) stake = frozen;
+      }
+      if (stake <= 0n || !keepsBound(book, want.side, stake, settings.directionalLimit)) continue;
+      const books = this.#books(r, counted).map((b) => (lineId(b.line) === lineId(want.line) ? withCandidate(b, want.side, stake) : b));
+      const money = checkMoney(books, { balance: r.cut.balance, allowance: r.cut.allowance, reserve: settings.reserve });
+      if (money.kind === 'heldByBalance') {
+        episodes.held('balance', 'account', { need: money.need.toString(), reserve: money.reserve.toString(), balance: money.balance.toString() });
+        continue;
+      }
+      if (money.kind === 'heldByAllowance') {
+        episodes.held('allowance', 'account', { counted: money.counted.toString(), allowance: money.allowance.toString() });
+        continue;
+      }
+      episodes.released('balance', 'account');
+      episodes.released('allowance', 'account');
+      const order: OspexOrder = {
+        account: getAddress(settings.account),
+        gameId: want.line.gameId,
+        scorer: want.line.scorer,
+        lineTicks: want.line.lineTicks,
+        positionType: want.side,
+        oddsTick: want.tick,
+        riskAmount: stake,
+        nonce: packNonce(r.cut.versionAtH, OWN_GRANT, r.H.timestamp),
+        expiry: want.expiry,
+        minFill: minimumFillFor(settings.minimumFill, stake),
+      };
+      const hash = orderHash(order, set.chainId, set.matching);
+      if (m.spent.has(lower(hash)) || this.res.some((s) => lower(s.orderHash) === lower(hash))) continue;
+      const signature = await signOrder(order, set.chainId, set.matching, signer);
+      writer.write('quoteSigned', {
+        orderHash: hash,
+        order: orderToWire(order),
+        place: want.kind,
+        market: want.market,
+        fair: { n: want.price.fair.n.toString(), d: want.price.fair.d.toString() },
+        bettorAmerican: want.price.bettorAmerican,
+        served: want.served,
+        numberReadAt: seen === undefined ? null : new Date(seen.readAtMs).toISOString(),
+        numberAgeSeconds: ageSeconds,
+        H: { number: r.H.number.toString(), hash: r.H.hash, time: r.H.timestamp.toString() },
+        F: r.F.number.toString(),
+        courierBlock: m.watermark.toString(),
+      });
+      const stored: StoredReservation = {
+        orderHash: hash,
+        account: order.account,
+        gameId: order.gameId,
+        scorer: order.scorer,
+        lineTicks: order.lineTicks,
+        positionType: order.positionType,
+        oddsTick: order.oddsTick,
+        riskAmount: order.riskAmount,
+        nonce: order.nonce,
+        expiry: order.expiry,
+        minFill: order.minFill,
+        state: 'posting',
+        courierBlockAfterStop: null,
+        handOffTx: null,
+        handOffFinal: false,
+      };
+      this.res.push(stored);
+      this.#save();
+      m.replacing.delete(marketSideKey(want.line.gameId, want.line.scorer, want.side));
+      m.signatures.set(lower(hash), { order, signature });
+      out.push({ stored, order, signature });
+    }
+    return out;
+  }
+
+  /**
+   * One post's answer: admitted, or on record and resting, is live; on record and ended is stopped, never live; a
+   * refusal, a budget hold or a request never sent leaves nothing counted, an EXPIRED refusal recording a lost race;
+   * anything else leaves the post unresolved, to be read back by its hash. Returns whether the quote is live.
+   */
+  #typePost(r: ReadResult, s: StoredReservation, answer: PostAnswer): boolean {
+    const { writer, episodes } = this.#deps;
+    const m = this.#memory;
+    const hash = s.orderHash;
+    if (answer.kind === 'admitted' || answer.kind === 'onRecord') {
+      const block = answer.record.receivedBlock.number;
+      if (block > m.watermark) m.watermark = block;
+      const state = stateOfRecord(answer.record);
+      writer.write('postAnswer', { orderHash: hash, answer: answer.kind, status: answer.status, state: answer.record.state, ended: answer.record.ended, receivedAt: answer.record.receivedAt, receivedBlock: blockText(answer.record.receivedBlock) });
+      this.#settle(s, state);
+      if (state === 'live' && (this.#blockAfterAnswers === null || block > this.#blockAfterAnswers)) this.#blockAfterAnswers = block;
+      return state === 'live';
+    }
+    if (answer.kind === 'refused' || answer.kind === 'held' || answer.kind === 'notSent') {
+      this.#drop(hash, s.expiry);
+      if (answer.kind === 'refused' && answer.code === 'EXPIRED') m.lostRace.set(sideKeyOf(lineOfStored(s), sideOf(s)), r.H.number);
+      if (answer.kind === 'held') episodes.held('budget', answer.budget, { retryAfterSeconds: answer.retryAfterSeconds });
+      writer.write('postAnswer', { orderHash: hash, answer: answer.kind, status: answer.kind === 'notSent' ? null : answer.status, code: answer.kind === 'refused' ? answer.code : null });
+      return false;
+    }
+    this.#set(hash, { state: 'unresolved' });
+    writer.write('postAnswer', { orderHash: hash, answer: answer.kind, status: answer.status });
+    return false;
+  }
+
+  /** Posts each signed quote in order and types each answer, then saves once. */
+  async #postAll(r: ReadResult, signed: readonly Signed[]): Promise<number> {
+    let posted = 0;
+    for (const s of signed) {
+      if (this.#typePost(r, s.stored, await this.#deps.courier.post('rest', s.order, s.signature))) posted += 1;
+    }
+    if (signed.length > 0) {
+      this.#save();
+      if (posted > 0) printLifecycle('posted', `${posted} quotes at block ${r.H.number}`, this.#deps.out);
+    }
+    return posted;
+  }
+}
+
+/** A clean shutdown: every live quote stopped, in stops of at most a hundred, each answer recorded; the locks stay. */
+export async function stopEverything(state: MakerState, memory: LoopMemory, deps: PassDeps): Promise<{ state: MakerState; stopped: number }> {
+  const work = new PassWork(state, memory, deps);
+  const live = work.res.filter((s) => s.state === 'live').map((s) => ({ hash: s.orderHash, reason: 'shutdown' as const }));
+  const stopped = await work.sendStops(live);
+  return { state: work.state, stopped };
+}

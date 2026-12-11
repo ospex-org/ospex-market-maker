@@ -12,8 +12,8 @@ export interface RpcCall {
 }
 
 export interface ProxyRules {
-  /** An answer for this call, given here in place of the node's; undefined forwards it. */
-  intercept?(call: RpcCall): Record<string, unknown> | undefined;
+  /** An answer for this call, given here in place of the node's, at once or once read; undefined forwards it. */
+  intercept?(call: RpcCall): Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
   /** The node's answer to a call, rewritten. */
   rewrite?(call: RpcCall, answer: Record<string, unknown>): Record<string, unknown>;
   /** Runs once the node has answered an exchange, before the reader gets the answer. */
@@ -67,7 +67,7 @@ export async function startProxy(target: string): Promise<Proxy> {
       const answers = new Map<unknown, Record<string, unknown>>();
       const toForward: RpcCall[] = [];
       for (const call of calls) {
-        const given = proxy.rules.intercept?.(call);
+        const given = await proxy.rules.intercept?.(call);
         if (given !== undefined) answers.set(call.id, { jsonrpc: '2.0', id: call.id, ...given });
         else toForward.push(call);
       }

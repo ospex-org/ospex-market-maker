@@ -114,6 +114,25 @@ export async function rawReceipt(rig: Rig, hash: Hex): Promise<RawReceipt> {
   return (await rig.rpc('eth_getTransactionReceipt', [hash])) as RawReceipt;
 }
 
+/** The most reads `receiptOnceMined` makes of one receipt. */
+const RECEIPT_READS = 200;
+/** The wait between two of those reads, in milliseconds. */
+const RECEIPT_READ_GAP_MS = 10;
+
+/**
+ * A sent transaction's receipt, once the node has mined it. A send can be answered before the node has the
+ * transaction's receipt: read it until it is there, at most `RECEIPT_READS` reads `RECEIPT_READ_GAP_MS` apart, then fail
+ * naming the hash.
+ */
+export async function receiptOnceMined(rig: Rig, hash: Hex): Promise<RawReceipt> {
+  for (let i = 0; i < RECEIPT_READS; i++) {
+    const receipt = (await rig.rpc('eth_getTransactionReceipt', [hash])) as RawReceipt | null;
+    if (receipt !== null) return receipt;
+    await new Promise((resolve) => setTimeout(resolve, RECEIPT_READ_GAP_MS));
+  }
+  throw new Error(`no receipt for ${hash} after ${RECEIPT_READS} reads`);
+}
+
 /** The contract's own hash of an order, read raw. */
 export async function contractHash(rig: Rig, order: RigOrder, block: bigint): Promise<Hex> {
   return ((await rawCall<Hex>(rig, rig.addresses.matching, 'OspexMatching', 'getOrderHash', [order], block)) as string).toLowerCase() as Hex;

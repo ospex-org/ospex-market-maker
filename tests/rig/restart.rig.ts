@@ -373,10 +373,12 @@ describe("the hold's release in the five-minute and start-only modes, and with t
   it("the box's clock an hour ahead of the chain, ten minutes: the hand step, final, ends the hold, and the quotes go up at the new version, each signed an hour or more past its header's time and expiring ten minutes after it", async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
-    vi.setSystemTime(Number(((await mr.rig.time()) + HOUR) * 1000n));
+    const setFrom = await mr.rig.time();
+    vi.setSystemTime(Number((setFrom + CASE_BLOCKS_SECONDS + HOUR) * 1000n));
     try {
       const signed = await releasedIn('ten-minutes', game);
       console.log(`# the clock an hour ahead: ${JSON.stringify(signed.map((e) => [e.at, (e.H as { time: string }).time]))}`);
+      console.log(`# the clock's margin over the hour: ${JSON.stringify(signed.map((e) => (BigInt(Math.floor(Date.parse(e.at) / 1000)) - BigInt((e.H as { time: string }).time) - HOUR).toString()))} s; the header past the head the clock was set from: ${JSON.stringify(signed.map((e) => (BigInt((e.H as { time: string }).time) - setFrom).toString()))} s`);
       for (const e of signed) {
         const header = BigInt((e.H as { time: string }).time);
         expect(BigInt(Math.floor(Date.parse(e.at) / 1000))).toBeGreaterThanOrEqual(header + HOUR);
@@ -389,6 +391,12 @@ describe("the hold's release in the five-minute and start-only modes, and with t
 });
 
 const TEN_MINUTES_SECONDS = 600n;
+/**
+ * How far this case's own blocks move the chain after it sets the box's clock: the hand step's block and the one mined
+ * after it, each a second past the last, since the rig's chain runs ahead of its node's clock. The box's clock is set
+ * this much more than an hour ahead, so that it is an hour or more ahead of the header that signs.
+ */
+const CASE_BLOCKS_SECONDS = 2n;
 /** How far the lost instance's header is ahead of the one the restart's node is held at: half of a ten-minute life. */
 const NODE_AHEAD_SECONDS = 300n;
 /** The event kinds that would show the hold ended: a release record, "resumed", or a new signature. */

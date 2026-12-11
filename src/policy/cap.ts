@@ -1,7 +1,7 @@
 import { formatUnits, getAddress, type Address, type Hex } from 'viem';
 
 import type { LineKey } from '../chain/index.js';
-import { distinctByHash, remaining, type LineBook, type Reservation } from './ledger.js';
+import { distinctByHash, remaining, type FillSeen, type LineBook, type Reservation } from './ledger.js';
 import type { SideIndex } from './price.js';
 
 /**
@@ -52,6 +52,14 @@ export type CapAnswer =
 /** The maker's own filled stakes, both sides, on the lines of games that have not ended: the cap's matched total. */
 export function matchedTotal(books: readonly LineBook[], ended: (gameId: bigint) => boolean): bigint {
   return books.filter((b) => !ended(b.line.gameId)).reduce((sum, b) => sum + b.risk[0] + b.risk[1], 0n);
+}
+
+/**
+ * The maker's stake in fills the chain dropped from blocks above the final tip, on games that have not ended: stake the
+ * chain may still hold again before those blocks are final.
+ */
+export function droppedAboveFinal(seen: readonly FillSeen[], finalTipNumber: bigint, ended: (gameId: bigint) => boolean): bigint {
+  return seen.filter((s) => !s.canonical && s.fill.blockNumber > finalTipNumber && !ended(s.fill.gameId)).reduce((sum, s) => sum + s.fill.makerRisk, 0n);
 }
 
 /** The trip, frozen at this cut: each budget key's counted remainder, each signature counted once by its hash. */

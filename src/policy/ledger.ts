@@ -203,6 +203,12 @@ export function filledByHash(seen: readonly FillSeen[]): Map<string, bigint> {
   return out;
 }
 
+/** Whether every canonical fill of a signature is in a block at or under the final tip, where no change of the chain undoes it. */
+export function filledFinal(seen: readonly FillSeen[], orderHash: Hex, finalTipNumber: bigint): boolean {
+  const hash = orderHash.toLowerCase();
+  return seen.every((s) => !s.canonical || s.fill.orderHash.toLowerCase() !== hash || s.fill.blockNumber <= finalTipNumber);
+}
+
 /** The reservations with each one's filled stake rebuilt from the canonical fills. */
 export function refilled(reservations: readonly Reservation[], seen: readonly FillSeen[]): Reservation[] {
   const filled = filledByHash(seen);

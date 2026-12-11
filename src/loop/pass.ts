@@ -5,8 +5,8 @@ import { GAME_STATUS, type BettingSet, type Fill, type GameIdentity, type LineKe
 import { orderToWire, type CourierClient, type HandOff, type OrderRecord, type PostAnswer, type StopResult } from '../courier/index.js';
 import type { OperationRead } from '../hold/journal.js';
 import { HAND_STEP, judgeHold } from '../hold/release.js';
-import { budgetOf, capMessage, consumedSinceTrip, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
-import { filledByHash, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
+import { budgetOf, capMessage, consumedSinceTrip, droppedAboveFinal, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
+import { filledByHash, filledFinal, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
 import { checkMoney } from '../policy/money.js';
 import type { Market, MarketPrice } from '../policy/price.js';
 import { chooseLowest, type TieAnswer, type Tied } from '../policy/tie.js';
@@ -427,8 +427,8 @@ class PassWork {
 
   /**
    * Each post with no known answer is read back by its hash; a 404 resolves nothing, and an order this process signed
-   * is then posted again as it is, under the same hash. Then each reservation released at this cut, or wholly filled,
-   * leaves the ledger.
+   * is then posted again as it is, under the same hash. Then each reservation released at this cut, or wholly filled
+   * with every fill of it at or under the final tip, leaves the ledger.
    */
   async #reconcile(r: ReadResult): Promise<void> {
     const { courier } = this.#deps;
@@ -446,7 +446,8 @@ class PassWork {
     for (const s of this.res) if (s.state === 'handedOff' && s.handOffTx !== null && final.has(lower(s.handOffTx))) this.#set(s.orderHash, { handOffFinal: true });
     const view = { headerNumber: r.H.number, finalTipTime: r.finalTip.timestamp, finalVersion: r.cut.versionAtFinalTip };
     for (const c of this.#counted()) {
-      if (isReleased(c, view) || (remaining(c) === 0n && c.state !== 'unresolved')) this.#drop(c.orderHash, c.expiry);
+      const filledAndFinal = remaining(c) === 0n && c.state !== 'unresolved' && filledFinal(this.state.fills, c.orderHash, r.finalTip.number);
+      if (isReleased(c, view) || filledAndFinal) this.#drop(c.orderHash, c.expiry);
     }
     this.#save();
   }
@@ -611,15 +612,21 @@ class PassWork {
     return r.cut.lines.map((l) => lineBookAt(l, this.state.fills, r.finalTip.number, counted));
   }
 
-  /** The cap at the reconciled cut, before any posting decision: tripped and kept, held, released, or clear. */
+  /**
+   * The cap at the reconciled cut, before any posting decision: tripped and kept, held, released, or clear. A kept trip
+   * is not released while fills the chain dropped from blocks above the final tip would hold the matched total at or
+   * above the cap.
+   */
   #cap(r: ReadResult): CapTrip | null {
     const { settings, writer, set, out } = this.#deps;
     const counted = this.#counted();
-    const matched = matchedTotal(this.#books(r, counted), (g) => this.#memory.ended.has(g));
+    const ended = (g: bigint): boolean => this.#memory.ended.has(g);
+    const matched = matchedTotal(this.#books(r, counted), ended);
     const kept = tripOf(this.state.capTrip);
     const answer = evaluateCap(matched, settings.cap, kept, () => freezeTrip(settings.cap, matched, { number: r.H.number, hash: r.H.hash }, counted));
     if (answer.kind === 'clear') return null;
     if (answer.kind === 'releases') {
+      if (answer.matched + droppedAboveFinal(this.state.fills, r.finalTip.number, ended) >= settings.cap) return answer.trip;
       this.state = { ...this.state, capTrip: null };
       this.#save();
       writer.write('capReleased', { matched: answer.matched.toString(), threshold: answer.trip.threshold.toString() });

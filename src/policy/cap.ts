@@ -54,12 +54,21 @@ export function matchedTotal(books: readonly LineBook[], ended: (gameId: bigint)
   return books.filter((b) => !ended(b.line.gameId)).reduce((sum, b) => sum + b.risk[0] + b.risk[1], 0n);
 }
 
+/** A fill as its transaction and the signature it filled: the same in whichever block holds that transaction. */
+function transactionFill(s: FillSeen): string {
+  return `${s.fill.transactionHash.toLowerCase()}:${s.fill.orderHash.toLowerCase()}`;
+}
+
 /**
  * The maker's stake in fills the chain dropped from blocks above the final tip, on games that have not ended: stake the
- * chain may still hold again before those blocks are final.
+ * chain may still hold again before those blocks are final. A dropped fill whose transaction the chain holds again, with
+ * a canonical fill of the same signature, is not counted: the positions already count what that transaction filled.
  */
 export function droppedAboveFinal(seen: readonly FillSeen[], finalTipNumber: bigint, ended: (gameId: bigint) => boolean): bigint {
-  return seen.filter((s) => !s.canonical && s.fill.blockNumber > finalTipNumber && !ended(s.fill.gameId)).reduce((sum, s) => sum + s.fill.makerRisk, 0n);
+  const heldAgain = new Set(seen.filter((s) => s.canonical).map(transactionFill));
+  return seen
+    .filter((s) => !s.canonical && s.fill.blockNumber > finalTipNumber && !ended(s.fill.gameId) && !heldAgain.has(transactionFill(s)))
+    .reduce((sum, s) => sum + s.fill.makerRisk, 0n);
 }
 
 /** The trip, frozen at this cut: each budget key's counted remainder, each signature counted once by its hash. */

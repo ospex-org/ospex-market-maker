@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
 import type { Identity, Manifest, Receipt, RowResult } from './manifest.js';
 import { caseIds, FAULT, greenFaults, observePlanted, reportOf, sameList, sha256, typecheckErrors } from './observe.js';
-import type { Config, Ending, Expected, Report, Row } from './observe.js';
+import type { Config, Declared, Ending, Expected, Report, Row } from './observe.js';
 import { REPORT_VARIABLE } from './reporter.js';
 
 const BREAKS_DIR = 'tests/breaks';
@@ -35,7 +35,8 @@ const WINDOWS_ROOT = 'SystemRoot';
 const CHILD_ENV_NAMES = ['PATH', WINDOWS_ROOT, 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'LANG', ...RIG_VARIABLES];
 const ON_WINDOWS = process.platform === 'win32';
 const LOCAL = 'local';
-const NO_PAPERS = 'none: the papers were not read';
+const NOT_READ = "none: the battery's files were not read";
+const UNDECLARED: Declared = { specError: null, allowedHook: null };
 const CI = {
   repository: process.env['GITHUB_REPOSITORY'] ?? null,
   event: process.env['GITHUB_EVENT_NAME'] ?? null,
@@ -71,7 +72,7 @@ interface Ran {
   output: string;
 }
 
-interface Papers {
+interface BatteryFiles {
   manifest: Manifest;
   expected: Expected[];
   parts: string[][];
@@ -146,7 +147,7 @@ function runnerSha256(files: Map<string, Buffer>): string {
   return sha256([...files.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, bytes]) => `${path}\0${sha256(bytes)}`).join('\n'));
 }
 
-function papersOf(files: Map<string, Buffer>, repo: string, commit: string): Papers {
+function batteryFilesOf(files: Map<string, Buffer>, repo: string, commit: string): BatteryFiles {
   const read = (path: string): string => {
     const bytes = files.get(path);
     if (bytes === undefined) throw new Error(`${path} is not in the commit`);
@@ -251,7 +252,7 @@ function plantFile(tree: string, id: string, site: number, suffix: string): stri
   return join(tree, PLANTS_DIR, `${id}.${site}.${suffix}`);
 }
 
-async function runRow(row: Row, tree: string, logs: string): Promise<{ result: RowResult; detail: Record<string, unknown> }> {
+async function runRow(row: Row, declared: Declared, tree: string, logs: string): Promise<{ result: RowResult; detail: Record<string, unknown> }> {
   const log = (phase: string): string => join(logs, `${row.id}.${phase}.log`);
   const targets = [...new Set(row.sites.map((site) => site.target))];
   const committed = new Map(targets.map((target) => [target, readFileSync(join(tree, target))]));
@@ -288,7 +289,7 @@ async function runRow(row: Row, tree: string, logs: string): Promise<{ result: R
   if (!typecheckDone) faults.push(`${FAULT.typecheck}: ${ending(typecheck)}`);
   else if (!sameList(errors, row.typecheck)) faults.push(`${FAULT.typecheck}: ${JSON.stringify(errors)}, required ${JSON.stringify(row.typecheck)}`);
   if (planted.reportError !== null) faults.push(`${FAULT.noReport}: ${PHASES.planted}: ${planted.reportError}`);
-  const observed = observePlanted(row, planted.ending, planted.report, ownCases);
+  const observed = observePlanted(row, declared, planted.ending, planted.report, ownCases);
   faults.push(...observed.faults);
   const restored = notRestored.length === 0 ? await runVitest(args, tree, log('restored')) : { ...notStarted('not restored'), report: null, reportError: null };
   faults.push(...(restored.reportError === null ? [] : [`${FAULT.noReport}: ${PHASES.restored}: ${restored.reportError}`]), ...greenFaults(PHASES.restored, restored.ending, restored.report, row.tests, ownCases));
@@ -334,35 +335,35 @@ function optionsOf(args: string[]): Options {
 function collectMode(repo: string, commit: string, dir: string, partsJob: string): boolean {
   const files = commitFiles(repo, commit, BREAKS_DIR);
   const runner = runnerFaults(repo, files);
-  const papers = papersOf(files, repo, commit);
-  const receipts: Receipt[] = readdirSync(dir).filter((name) => name.endsWith('.json')).sort().map((name) => receiptOf(readFileSync(join(dir, name), 'utf8'), name));
-  say(`IDENTITY ${JSON.stringify({ ...papers.identity, ...CI, node: process.version, receipts: receipts.length })}`);
-  const verdict = collect(receipts, papers.manifest, papers.expected, papers.parts, papers.identity, partsJob);
+  const battery = batteryFilesOf(files, repo, commit);
+  const receipts: Receipt[] = (existsSync(dir) ? readdirSync(dir) : []).filter((name) => name.endsWith('.json')).sort().map((name) => receiptOf(readFileSync(join(dir, name), 'utf8'), name));
+  say(`IDENTITY ${JSON.stringify({ ...battery.identity, ...CI, node: process.version, receipts: receipts.length })}`);
+  const verdict = collect(receipts, battery.manifest, battery.expected, battery.parts, battery.identity, partsJob);
   for (const line of verdict.lines) say(line);
-  say(`TOTALS ${JSON.stringify({ ...verdict.totals, papersFaults: papers.faults, runnerFaults: runner })}`);
-  return verdict.ok && papers.faults.length === 0 && runner.length === 0;
+  say(`TOTALS ${JSON.stringify({ ...verdict.totals, batteryFaults: battery.faults, runnerFaults: runner })}`);
+  return verdict.ok && battery.faults.length === 0 && runner.length === 0;
 }
 
-function selection(options: Options, papers: Papers): Row[] {
-  const ids = options.part !== null ? papers.parts[options.part - 1] : options.only;
-  if (ids === undefined) throw new Error(`${OPTIONS.part} ${options.part}: there are ${papers.parts.length} parts`);
-  if (ids === null) return papers.manifest.rows;
-  const unknown = ids.filter((id) => !papers.manifest.rows.some((row) => row.id === id));
+function selection(options: Options, battery: BatteryFiles): Row[] {
+  const ids = options.part !== null ? battery.parts[options.part - 1] : options.only;
+  if (ids === undefined) throw new Error(`${OPTIONS.part} ${options.part}: there are ${battery.parts.length} parts`);
+  if (ids === null) return battery.manifest.rows;
+  const unknown = ids.filter((id) => !battery.manifest.rows.some((row) => row.id === id));
   if (unknown.length > 0) throw new Error(`not executable rows of the manifest: ${unknown.join(', ')}`);
-  return ids.flatMap((id) => papers.manifest.rows.filter((row) => row.id === id));
+  return ids.flatMap((id) => battery.manifest.rows.filter((row) => row.id === id));
 }
 
-async function battery(options: Options, repo: string, commit: string, tree: string, logs: string, results: RowResult[], partFaults: string[]): Promise<Papers> {
+async function runRows(options: Options, repo: string, commit: string, tree: string, logs: string, results: RowResult[], partFaults: string[]): Promise<BatteryFiles> {
   const files = commitFiles(repo, commit, null);
   for (const [path, bytes] of files) {
     mkdirSync(dirname(join(tree, path)), { recursive: true });
     writeFileSync(join(tree, path), bytes, { flag: 'wx' });
   }
-  const papers = papersOf(files, repo, commit);
-  partFaults.push(...runnerFaults(repo, files), ...papers.faults);
+  const battery = batteryFilesOf(files, repo, commit);
+  partFaults.push(...runnerFaults(repo, files), ...battery.faults);
   if (!existsSync(join(repo, DEPENDENCIES_DIR))) throw new Error(`no ${DEPENDENCIES_DIR} beside the candidate: install the locked dependencies first`);
   cpSync(join(repo, DEPENDENCIES_DIR), join(tree, DEPENDENCIES_DIR), { recursive: true, dereference: true });
-  const rows = selection(options, papers);
+  const rows = selection(options, battery);
   const missing = rows.some((row) => row.config === 'rig') ? RIG_VARIABLES.filter((name) => !process.env[name]) : [];
   if (missing.length > 0) partFaults.push(`the rig needs ${missing.join(' and ')}`);
   const checks = [...files.keys()].filter((path) => path.startsWith(`${BREAKS_DIR}/`) && path.endsWith(OFFLINE_SUFFIX));
@@ -374,18 +375,18 @@ async function battery(options: Options, repo: string, commit: string, tree: str
   if (offlineFaults.length > 0) showLog(PHASES.offline, offline);
   if (pristineFaults.length > 0) showLog(PHASES.pristine, pristine);
   partFaults.push(...offlineFaults, ...pristineFaults);
-  say(`IDENTITY ${JSON.stringify({ ...papers.identity, parents: [...git(repo, ['cat-file', '-p', commit]).toString().matchAll(/^parent ([0-9a-f]+)$/gm)].map((match) => match[1]), ...CI, node: process.version, platform: `${process.platform} ${process.arch}`, phaseLimitMs: PHASE_LIMIT_MS, files: files.size, childEnv: Object.keys(childEnv({})), logs })}`);
-  say(`PREFLIGHT ${JSON.stringify({ manifest: papers.manifest.ids.length, executable: papers.manifest.rows.length, notRun: papers.manifest.notRun.map((row) => row.id), excluded: papers.manifest.excluded.map((row) => row.id), parts: papers.parts.length, selected: rows.map((row) => row.id), offline: { ending: ending(offline), cases: offline.report === null ? null : caseIds(offline.report).length }, pristineTypecheck: pristineErrors, faults: partFaults })}`);
-  if (partFaults.length > 0) return papers;
+  say(`IDENTITY ${JSON.stringify({ ...battery.identity, parents: [...git(repo, ['cat-file', '-p', commit]).toString().matchAll(/^parent ([0-9a-f]+)$/gm)].map((match) => match[1]), ...CI, node: process.version, platform: `${process.platform} ${process.arch}`, phaseLimitMs: PHASE_LIMIT_MS, files: files.size, childEnv: Object.keys(childEnv({})), logs })}`);
+  say(`PREFLIGHT ${JSON.stringify({ manifest: battery.manifest.ids.length, executable: battery.manifest.rows.length, notRun: battery.manifest.notRun.map((row) => row.id), excluded: battery.manifest.excluded.map((row) => row.id), parts: battery.parts.length, selected: rows.map((row) => row.id), offline: { ending: ending(offline), cases: offline.report === null ? null : caseIds(offline.report).length }, pristineTypecheck: pristineErrors, faults: partFaults })}`);
+  if (partFaults.length > 0) return battery;
   for (const row of rows) {
     if (interrupted !== null) break;
-    const { result, detail } = await runRow(row, tree, logs);
+    const expected = battery.expected.find((item) => item.id === row.id);
+    const { result, detail } = await runRow(row, expected ?? UNDECLARED, tree, logs);
     results.push(result);
-    const expected = papers.expected.find((item) => item.id === row.id);
     say(`DETAIL ${JSON.stringify({ ...detail, expected: expected ?? null })}`);
     say(rowLine(result, expected).line);
   }
-  return papers;
+  return battery;
 }
 
 async function main(): Promise<number> {
@@ -410,9 +411,9 @@ async function main(): Promise<number> {
   }
   const results: RowResult[] = [];
   const partFaults: string[] = [];
-  let papers: Papers | null = null;
+  let battery: BatteryFiles | null = null;
   try {
-    papers = await battery(options, repo, commit, tree, logs, results, partFaults);
+    battery = await runRows(options, repo, commit, tree, logs, results, partFaults);
   } catch (error) {
     partFaults.push(error instanceof Error ? error.message : String(error));
   } finally {
@@ -425,10 +426,10 @@ async function main(): Promise<number> {
   if (interrupted !== null) partFaults.push(`${FAULT.interrupted}: ${interrupted}`);
   say(`CANDIDATE ${JSON.stringify({ before, after, unchanged: before === after, treeRemoved })}`);
   if (options.part !== null && options.receipt !== null) {
-    const identity = papers?.identity ?? { commit, tree: NO_PAPERS, manifest: NO_PAPERS, baseline: NO_PAPERS, parts: NO_PAPERS, runner: NO_PAPERS, run: CI.run, attempt: CI.attempt };
+    const identity = battery?.identity ?? { commit, tree: NOT_READ, manifest: NOT_READ, baseline: NOT_READ, parts: NOT_READ, runner: NOT_READ, run: CI.run, attempt: CI.attempt };
     writeFileSync(options.receipt, JSON.stringify({ identity, part: options.part, rows: results, partFaults }, null, 1), { flag: 'wx' });
   }
-  const holds = results.every((result) => rowLine(result, papers?.expected.find((item) => item.id === result.id)).holds);
+  const holds = results.every((result) => rowLine(result, battery?.expected.find((item) => item.id === result.id)).holds);
   if (options.only !== null) {
     const ok = holds && partFaults.length === 0 && results.length === options.only.length;
     say(`SUBSET of ${results.length} rows ${ok ? 'holds' : 'DOES NOT HOLD'}: not a verdict on the battery${partFaults.length === 0 ? '' : `; faults ${JSON.stringify(partFaults)}`}; logs in ${logs}`);
@@ -439,11 +440,11 @@ async function main(): Promise<number> {
     say(`PART ${options.part} ${ok ? 'HOLDS' : 'FAILS'}${partFaults.length === 0 ? '' : `: ${JSON.stringify(partFaults)}`}; logs in ${logs}`);
     return ok ? 0 : 1;
   }
-  if (papers === null) {
+  if (battery === null) {
     say(`BATTERY FAIL: ${JSON.stringify(partFaults)}`);
     return 1;
   }
-  const verdict = collect([{ identity: papers.identity, part: 1, rows: results, partFaults }], papers.manifest, papers.expected, [papers.manifest.rows.map((row) => row.id)], papers.identity, 'success');
+  const verdict = collect([{ identity: battery.identity, part: 1, rows: results, partFaults }], battery.manifest, battery.expected, [battery.manifest.rows.map((row) => row.id)], battery.identity, 'success');
   say(`TOTALS ${JSON.stringify(verdict.totals)}`);
   say(`${verdict.ok ? 'BATTERY PASS' : 'BATTERY FAIL'}; logs in ${logs}`);
   return verdict.ok ? 0 : 1;

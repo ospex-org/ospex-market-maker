@@ -107,7 +107,7 @@ export interface Site {
   afterSha256: string;
 }
 
-/** An executable row of the manifest. Its witnesses are required for credit; a spec error carries its diagnostic. */
+/** An executable row of the manifest: its covering selection, its plant's sites, its typecheck and the witnesses its credit requires. */
 export interface Row {
   id: string;
   config: Config;
@@ -115,11 +115,20 @@ export interface Row {
   sites: Site[];
   typecheck: string[];
   witnesses: Failure[];
-  specError: Diagnostic | null;
 }
 
-/** A baseline row: the class the row has today and, for a red elsewhere, the first failed case it shows. */
-export interface Expected {
+/**
+ * A row's declared exception, held by its baseline line. A spec error's exact diagnostic makes the row a spec error, with
+ * no credit, when the planted run shows exactly that. An allowed hook excuses exactly that failed hook, and its file's
+ * skipped cases, in a red row whose witnesses are in its other files.
+ */
+export interface Declared {
+  specError: Diagnostic | null;
+  allowedHook: HookFailure | null;
+}
+
+/** A baseline line: the class the row has today, for a red elsewhere the first failed case it shows, and its declared exception. */
+export interface Expected extends Declared {
   id: string;
   rowClass: RowClass;
   first: Failure | null;
@@ -322,12 +331,12 @@ function diagnosticSeen(diagnostic: Diagnostic, report: Report, files: string[])
 
 /**
  * The planted phase, classified. A valid planted run completed with the own green's cases, and its exit agrees with its
- * cases. Its class is survived when every case passed; a spec error when the row declares one and shows exactly its
- * diagnostic; red when every required witness is found; red elsewhere otherwise. Only a spec error's declared hook
- * may fail a hook.
+ * cases. Its class is survived when every case passed; a spec error when its baseline line declares one and the run
+ * shows exactly its diagnostic; red when every required witness is found; red elsewhere otherwise. Only a declared
+ * spec error's hook or an allowed hook may fail a hook.
  */
-export function observePlanted(row: Row, ending: Ending, report: Report | null, ownCases: string[] | null): Observed {
-  const declaredHook = row.specError !== null && 'hook' in row.specError ? row.specError.hook : null;
+export function observePlanted(row: Row, declared: Declared, ending: Ending, report: Report | null, ownCases: string[] | null): Observed {
+  const declaredHook = declared.specError !== null && 'hook' in declared.specError ? declared.specError.hook : declared.allowedHook;
   const faults = completedFaults('planted', ending, report, row.tests, declaredHook);
   if (report === null || faults.length > 0) return { rowClass: null, faults, found: row.witnesses.map(() => false), first: null };
   if (ownCases !== null && !sameList(caseIds(report), ownCases)) faults.push(`${FAULT.cases}: planted: not the own green's cases`);
@@ -341,7 +350,7 @@ export function observePlanted(row: Row, ending: Ending, report: Report | null, 
   const first = firstFailure(report, row.tests);
   if (faults.length > 0) return { rowClass: null, faults, found, first };
   if (allPassed) return { rowClass: 'survived', faults, found, first };
-  if (row.specError !== null && diagnosticSeen(row.specError, report, row.tests)) return { rowClass: 'spec-error', faults, found, first };
+  if (declared.specError !== null && diagnosticSeen(declared.specError, report, row.tests)) return { rowClass: 'spec-error', faults, found, first };
   if (row.witnesses.length > 0 && found.every(Boolean)) return { rowClass: 'red', faults, found, first };
   return { rowClass: 'red-elsewhere', faults, found, first };
 }

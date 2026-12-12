@@ -85,13 +85,12 @@ export function manifestOf(json: string): Manifest {
       sites: list(item.get('sites'), `${id}: sites`).map((site, index) => siteOf(site, `${id}: site ${index + 1}`)),
       typecheck: texts(item.get('typecheck'), `${id}: typecheck`),
       witnesses: list(item.get('witnesses'), `${id}: witnesses`).map((witness, index) => failureOf(witness, `${id}: witness ${index + 1}`)),
-      specError: diagnosticOf(item.get('specError'), `${id}: specError`),
     });
   }
   return { ids, rows, notRun, excluded };
 }
 
-/** The manifest's faults: its census, a repeated or excluded id, and each row's tests, witnesses and diagnostic against its own selection. */
+/** The manifest's faults: its census, a repeated or excluded id, and each row's tests and witnesses against its own selection. */
 export function manifestFaults(manifest: Manifest): string[] {
   const faults: string[] = [];
   const census = idsSha256(manifest.ids);
@@ -105,9 +104,6 @@ export function manifestFaults(manifest: Manifest): string[] {
     if (row.tests.length === 0 || row.tests.some((file) => !shape.test(file))) faults.push(`${row.id}: its tests are not ${row.config} test files`);
     if (row.sites.length === 0) faults.push(`${row.id}: no site`);
     if (row.witnesses.some((witness) => !row.tests.includes(witness.file))) faults.push(`${row.id}: a witness outside its tests`);
-    const declared = row.specError === null ? null : 'first' in row.specError ? row.specError.first.file : row.specError.hook.file;
-    if (declared !== null && !row.tests.includes(declared)) faults.push(`${row.id}: its spec error's diagnostic is outside its tests`);
-    if (row.specError !== null && row.witnesses.length > 0) faults.push(`${row.id}: a spec error with witnesses`);
   }
   return faults;
 }
@@ -117,11 +113,21 @@ export function baselineOf(json: string): Expected[] {
   return list(parsed(json, 'baseline').get('rows'), 'baseline: rows').map((value, at) => {
     const item = fields(value, `baseline: row ${at}`);
     const id = text(item.get('id'), `baseline: row ${at}: id`);
-    return { id, rowClass: classOf(item.get('class'), `${id}: class`), first: item.has('first') ? failureOf(item.get('first'), `${id}: first`) : null };
+    return {
+      id,
+      rowClass: classOf(item.get('class'), `${id}: class`),
+      first: item.has('first') ? failureOf(item.get('first'), `${id}: first`) : null,
+      specError: diagnosticOf(item.get('specError'), `${id}: specError`),
+      allowedHook: item.has('allowedHook') ? hookOf(item.get('allowedHook'), `${id}: allowedHook`) : null,
+    };
   });
 }
 
-/** The baseline's faults against the manifest: the same ids in the same order, and each class possible for its row. */
+/**
+ * The baseline's faults against the manifest: the same ids in the same order, and each line possible for its row. A
+ * first failure goes with red elsewhere alone, a spec error's diagnostic with a spec error alone, and an allowed hook
+ * with red alone, in a file of the row's tests that holds none of its witnesses.
+ */
 export function baselineFaults(expected: Expected[], manifest: Manifest): string[] {
   const faults: string[] = [];
   const ids = expected.map((item) => item.id);
@@ -131,8 +137,14 @@ export function baselineFaults(expected: Expected[], manifest: Manifest): string
     const notRun = manifest.notRun.some((entry) => entry.id === item.id);
     if (notRun !== (item.rowClass === 'not-run')) faults.push(`${item.id}: not run in one and not the other`);
     if ((item.rowClass === 'red-elsewhere') !== (item.first !== null)) faults.push(`${item.id}: a first failure goes with red elsewhere alone`);
-    if (row !== undefined && item.rowClass === 'spec-error' && row.specError === null) faults.push(`${item.id}: a spec error with no declared diagnostic`);
-    if (row !== undefined && item.rowClass === CREDITED && row.witnesses.length === 0) faults.push(`${item.id}: red with no witness`);
+    if ((item.rowClass === 'spec-error') !== (item.specError !== null)) faults.push(`${item.id}: a declared diagnostic goes with a spec error alone`);
+    if (item.allowedHook !== null && item.rowClass !== CREDITED) faults.push(`${item.id}: an allowed hook goes with red alone`);
+    if (row === undefined) continue;
+    if (item.rowClass === CREDITED && row.witnesses.length === 0) faults.push(`${item.id}: red with no witness`);
+    const diagnosed = item.specError === null ? null : 'first' in item.specError ? item.specError.first.file : item.specError.hook.file;
+    if (diagnosed !== null && !row.tests.includes(diagnosed)) faults.push(`${item.id}: its spec error's diagnostic is outside its tests`);
+    const allowed = item.allowedHook?.file ?? null;
+    if (allowed !== null && (!row.tests.includes(allowed) || row.witnesses.some((witness) => witness.file === allowed))) faults.push(`${item.id}: its allowed hook is not in another file of its tests`);
   }
   return faults;
 }
@@ -205,7 +217,7 @@ export function differingFiles(a: Map<string, Buffer>, b: Map<string, Buffer>): 
   });
 }
 
-/** What binds a part's receipt to the run: the candidate, the papers' and the runner's sha256, the workflow run and its attempt. */
+/** What binds a part's receipt to the run: the candidate, the sha256 of the manifest, baseline, parts and runner, the workflow run and its attempt. */
 export interface Identity {
   commit: string;
   tree: string;

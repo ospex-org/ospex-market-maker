@@ -389,7 +389,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:725"
+    "TS6133 src/loop/pass.ts:726"
    ],
    "witnesses": []
   },
@@ -450,7 +450,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:756"
+    "TS6133 src/loop/pass.ts:757"
    ],
    "witnesses": []
   },
@@ -1388,21 +1388,7 @@
    "typecheck": [
     "TS2345 src/loop/pass.ts:349"
    ],
-   "witnesses": [],
-   "specError": {
-    "hook": {
-     "file": "tests/rig/fills.rig.ts",
-     "error": "Error",
-     "frames": [
-      "src/records/index.ts:102",
-      "src/loop/pass.ts:349",
-      "src/loop/pass.ts:218",
-      "src/cli/v3/run.ts:112",
-      "tests/rig/maker.ts:449",
-      "tests/rig/fills.rig.ts:36"
-     ]
-    }
-   }
+   "witnesses": []
   },
   {
    "id": "N8-2",
@@ -1468,7 +1454,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:739"
+    "TS6133 src/loop/pass.ts:740"
    ],
    "witnesses": [
     {
@@ -1479,7 +1465,7 @@
       "src/records/wire.ts:69",
       "src/records/wire.ts:77",
       "src/telemetry/index.ts:264",
-      "src/loop/pass.ts:813",
+      "src/loop/pass.ts:814",
       "src/loop/pass.ts:377",
       "src/cli/v3/run.ts:112",
       "tests/rig/fills.rig.ts:96"
@@ -1559,17 +1545,7 @@
     }
    ],
    "typecheck": [],
-   "witnesses": [],
-   "specError": {
-    "first": {
-     "file": "tests/rig/price.rig.ts",
-     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
-     "error": "AssertionError",
-     "frames": [
-      "tests/rig/price.rig.ts:64"
-     ]
-    }
-   }
+   "witnesses": []
   },
   {
    "id": "N9-3",

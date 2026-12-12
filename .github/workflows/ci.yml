@@ -119,3 +119,143 @@ jobs:
       - name: The rig tests
         working-directory: maker
         run: yarn test:rig
+
+  # The battery of breaks (tests/breaks): each row plants one fault in a throwaway tree made from the commit's bytes,
+  # runs the tests that cover it, restores the bytes and runs them green again. The rows are cut into the fixed parts of
+  # tests/breaks/parts.json, one runner each, and each part leaves a receipt. breaks-totals runs whatever the parts'
+  # outcome and passes only when every part's receipt is present once, of this commit, run and attempt, with its own
+  # rows, and every row is valid and equal to tests/breaks/baseline.json.
+  # Pull requests only, read-only token, no saved credentials, no secret, no cache; the courier pins are the rig job's.
+  breaks:
+    name: the battery of breaks, part ${{ matrix.part }}
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      COURIER_COMMIT: 79522c4385c25893e64fe6752d37fbfaf8bbfab7
+      CONTRACTS_COMMIT: e017cf330a2680afab82b65752611070d5c0bb25
+      OSPEX_COURIER_DIR: ${{ github.workspace }}/courier
+      TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+      FOUNDRY_DISABLE_NIGHTLY_WARNING: '1'
+      PART: ${{ matrix.part }}
+
+    steps:
+      - name: Checkout the maker
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: maker
+          persist-credentials: false
+
+      - name: Checkout the courier at its pinned commit, with its contracts submodule
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ospex-org/ospex-courier
+          ref: ${{ env.COURIER_COMMIT }}
+          path: courier
+          submodules: true
+          persist-credentials: false
+
+      - name: Verify the two pinned commits, and that they are the rig job's
+        run: |
+          test "$(git -C courier rev-parse HEAD)" = "$COURIER_COMMIT"
+          test "$(git -C courier/contracts rev-parse HEAD)" = "$CONTRACTS_COMMIT"
+          test "$(grep -c "^      COURIER_COMMIT: $COURIER_COMMIT$" maker/.github/workflows/ci.yml)" = 2
+          test "$(grep -c "^      CONTRACTS_COMMIT: $CONTRACTS_COMMIT$" maker/.github/workflows/ci.yml)" = 2
+
+      - name: Fetch the contracts' libraries
+        run: git -C courier/contracts submodule update --init lib/forge-std lib/openzeppelin-contracts
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.10.0
+          cache: false
+
+      - name: Install the courier's dependencies
+        working-directory: courier
+        run: yarn install --frozen-lockfile
+
+      - name: Build the contracts at the pinned commit
+        working-directory: courier
+        run: yarn build:contracts
+
+      - name: Install the maker's dependencies
+        working-directory: maker
+        run: yarn install --frozen-lockfile
+
+      - name: The rows of this part
+        working-directory: maker
+        run: yarn test:breaks --part "$PART" --receipt "$RUNNER_TEMP/receipt-$GITHUB_RUN_ATTEMPT-$PART.json"
+
+      - name: Keep this part's receipt for breaks-totals
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: breaks-receipt-${{ github.run_attempt }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/receipt-${{ github.run_attempt }}-${{ matrix.part }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  breaks-totals:
+    name: the battery of breaks, totals
+    needs: breaks
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PARTS_JOB: ${{ needs.breaks.result }}
+
+    steps:
+      - name: Checkout the maker
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: maker
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Install the maker's dependencies
+        working-directory: maker
+        run: yarn install --frozen-lockfile
+
+      - name: Fetch the parts' receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: breaks-receipt-*
+          path: receipts
+          merge-multiple: true
+
+      - name: The totals
+        if: always()
+        working-directory: maker
+        run: yarn test:breaks --collect "$GITHUB_WORKSPACE/receipts" --parts-job "$PARTS_JOB"

@@ -1,404 +1,80 @@
-{
- "rows": [
-  {
-   "id": "N1-1",
-   "class": "red"
-  },
-  {
-   "id": "N1-2",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/size.rig.ts",
-    "test": "the size and the directional limit > eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks in a block above the final block frees nothing yet; final, it frees 9,984, and the next pass posts 9,900",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/size.rig.ts:75"
-    ]
-   }
-  },
-  {
-   "id": "N1-3",
-   "class": "red"
-  },
-  {
-   "id": "N1-4",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/room.rig.ts",
-    "test": "the room it signs > a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/room.rig.ts:189"
-    ]
-   }
-  },
-  {
-   "id": "N1-5",
-   "class": "survived"
-  },
-  {
-   "id": "N1-6",
-   "class": "red"
-  },
-  {
-   "id": "N1-7",
-   "class": "red"
-  },
-  {
-   "id": "N1-8",
-   "class": "red"
-  },
-  {
-   "id": "N1-9",
-   "class": "red"
-  },
-  {
-   "id": "N1-10",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "src/locks/locks.test.ts",
-    "test": "the account lock > recovery after a kill, 2 starts released together at the link: exactly one enters, every other names the winner",
-    "error": "AssertionError",
-    "frames": [
-     "src/locks/locks.test.ts:153"
-    ]
-   }
-  },
-  {
-   "id": "N1-11",
-   "class": "survived"
-  },
-  {
-   "id": "N1-12",
-   "class": "red"
-  },
-  {
-   "id": "N1-13",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/size.rig.ts",
-    "test": "a reorganised fill, on a rig of its own > H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, above H and without that fill: the pass incomplete, recorded, and no Bucks signature; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/size.rig.ts:236"
-    ]
-   }
-  },
-  {
-   "id": "N1-14",
-   "class": "red"
-  },
-  {
-   "id": "N1-15",
-   "class": "not-run"
-  },
-  {
-   "id": "N2-1",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/two.rig.ts",
-    "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/two.rig.ts:109"
-    ]
-   }
-  },
-  {
-   "id": "N2-2",
-   "class": "red"
-  },
-  {
-   "id": "N2-3",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/two.rig.ts",
-    "test": "never two numbers up at once > the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/two.rig.ts:249"
-    ]
-   }
-  },
-  {
-   "id": "N2-4",
-   "class": "survived"
-  },
-  {
-   "id": "N2-5",
-   "class": "red"
-  },
-  {
-   "id": "N3-1",
-   "class": "red"
-  },
-  {
-   "id": "N3-2",
-   "class": "red"
-  },
-  {
-   "id": "N3-3",
-   "class": "red"
-  },
-  {
-   "id": "N3-4",
-   "class": "red"
-  },
-  {
-   "id": "N3-5",
-   "class": "red"
-  },
-  {
-   "id": "N3-6",
-   "class": "red"
-  },
-  {
-   "id": "N3-7",
-   "class": "red"
-  },
-  {
-   "id": "N3-8",
-   "class": "red"
-  },
-  {
-   "id": "N4-1",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/money.rig.ts",
-    "test": "the balance and the approval > one unit under the need: the first line is signed, the second is not, and the hold records the need, the reserve and the balance",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/money.rig.ts:172"
-    ]
-   }
-  },
-  {
-   "id": "N4-2",
-   "class": "red"
-  },
-  {
-   "id": "N4-3",
-   "class": "red"
-  },
-  {
-   "id": "N4-4",
-   "class": "red"
-  },
-  {
-   "id": "N4-5",
-   "class": "red"
-  },
-  {
-   "id": "71",
-   "class": "red"
-  },
-  {
-   "id": "72",
-   "class": "red"
-  },
-  {
-   "id": "73",
-   "class": "red"
-  },
-  {
-   "id": "N5-1",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/stop.rig.ts",
-    "test": "the maker's stops > a move, a re-sign and a shutdown: every stop answered 'stopped' or 'already stopped', and Flow A's budget row the same before and after each",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/stop.rig.ts:76"
-    ]
-   }
-  },
-  {
-   "id": "N5-2",
-   "class": "survived"
-  },
-  {
-   "id": "N6-1",
-   "class": "survived"
-  },
-  {
-   "id": "N6-2",
-   "class": "red"
-  },
-  {
-   "id": "N6-3",
-   "class": "red"
-  },
-  {
-   "id": "N6-4",
-   "class": "survived"
-  },
-  {
-   "id": "N6-5",
-   "class": "red"
-  },
-  {
-   "id": "N6-6",
-   "class": "red"
-  },
-  {
-   "id": "N6-8",
-   "class": "survived"
-  },
-  {
-   "id": "N6-9",
-   "class": "survived"
-  },
-  {
-   "id": "N6-10",
-   "class": "survived"
-  },
-  {
-   "id": "N6-11",
-   "class": "red"
-  },
-  {
-   "id": "N6-12",
-   "class": "red"
-  },
-  {
-   "id": "N6-13",
-   "class": "red"
-  },
-  {
-   "id": "N6-14",
-   "class": "not-run"
-  },
-  {
-   "id": "N6-15",
-   "class": "red"
-  },
-  {
-   "id": "N7-1",
-   "class": "survived"
-  },
-  {
-   "id": "N7-2",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/cap.rig.ts",
-    "test": "the cap > after the trip each standing quote is listed again after its acknowledged replacement, at ten and at twenty minutes, and Flow A never stands for more than the frozen residual less what has filled since",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/cap.rig.ts:84"
-    ]
-   }
-  },
-  {
-   "id": "N7-4",
-   "class": "red"
-  },
-  {
-   "id": "N7-5",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/cap.rig.ts",
-    "test": "the frozen budget on a same-market post, on a rig of its own: room that a fill on the other side frees is never added > control, a replacement only after genuine release: the number moves, B's stop is answered with no hand-off; no replacement at the pass of the stop, and B's 90,400 at the new line at the next pass, while A gets nothing",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/cap.rig.ts:249"
-    ]
-   }
-  },
-  {
-   "id": "N7-6",
-   "class": "red"
-  },
-  {
-   "id": "N7-7",
-   "class": "red-elsewhere",
-   "first": {
-    "file": "tests/rig/cap.rig.ts",
-    "test": "the cap > after the trip a game verified later gets no quote, room a fill frees is not posted, and a move’s replacement carries only the room released",
-    "error": "AssertionError",
-    "frames": [
-     "tests/rig/cap.rig.ts:108"
-    ]
-   }
-  },
-  {
-   "id": "N8-1",
-   "class": "spec-error"
-  },
-  {
-   "id": "N8-2",
-   "class": "red"
-  },
-  {
-   "id": "N8-3",
-   "class": "survived"
-  },
-  {
-   "id": "N8-4",
-   "class": "not-run"
-  },
-  {
-   "id": "N8-5",
-   "class": "red"
-  },
-  {
-   "id": "N8-6",
-   "class": "red"
-  },
-  {
-   "id": "N9-1",
-   "class": "red"
-  },
-  {
-   "id": "N9-2",
-   "class": "spec-error"
-  },
-  {
-   "id": "N9-3",
-   "class": "red"
-  },
-  {
-   "id": "N9-4",
-   "class": "red"
-  },
-  {
-   "id": "N9-5",
-   "class": "red"
-  },
-  {
-   "id": "N9-6",
-   "class": "red"
-  },
-  {
-   "id": "N9-7",
-   "class": "red"
-  },
-  {
-   "id": "N9-4u",
-   "class": "red"
-  },
-  {
-   "id": "N5-2b",
-   "class": "survived"
-  },
-  {
-   "id": "N8-1b",
-   "class": "red"
-  },
-  {
-   "id": "N6-7b",
-   "class": "red"
-  },
-  {
-   "id": "N7-3r",
-   "class": "red"
-  },
-  {
-   "id": "N9-2b",
-   "class": "red"
-  },
-  {
-   "id": "N1-5b",
-   "class": "survived"
-  }
- ]
-}
+{"rows": [
+{"id": "N1-1", "class": "red"},
+{"id": "N1-2", "class": "red-elsewhere", "first": {"file": "tests/rig/size.rig.ts", "test": "the size and the directional limit > eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks in a block above the final block frees nothing yet; final, it frees 9,984, and the next pass posts 9,900", "error": "AssertionError", "frames": ["tests/rig/size.rig.ts:75"]}},
+{"id": "N1-3", "class": "red"},
+{"id": "N1-4", "class": "red-elsewhere", "first": {"file": "tests/rig/room.rig.ts", "test": "the room it signs > a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400", "error": "AssertionError", "frames": ["tests/rig/room.rig.ts:189"]}},
+{"id": "N1-5", "class": "survived"},
+{"id": "N1-6", "class": "red"},
+{"id": "N1-7", "class": "red"},
+{"id": "N1-8", "class": "red"},
+{"id": "N1-9", "class": "red"},
+{"id": "N1-10", "class": "red-elsewhere", "first": {"file": "src/locks/locks.test.ts", "test": "the account lock > recovery after a kill, 2 starts released together at the link: exactly one enters, every other names the winner", "error": "AssertionError", "frames": ["src/locks/locks.test.ts:153"]}},
+{"id": "N1-11", "class": "survived"},
+{"id": "N1-12", "class": "red"},
+{"id": "N1-13", "class": "red-elsewhere", "first": {"file": "tests/rig/size.rig.ts", "test": "a reorganised fill, on a rig of its own > H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, above H and without that fill: the pass incomplete, recorded, and no Bucks signature; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks", "error": "AssertionError", "frames": ["tests/rig/size.rig.ts:236"]}},
+{"id": "N1-14", "class": "red"},
+{"id": "N1-15", "class": "not-run"},
+{"id": "N2-1", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:109"]}},
+{"id": "N2-2", "class": "red"},
+{"id": "N2-3", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:249"]}},
+{"id": "N2-4", "class": "survived"},
+{"id": "N2-5", "class": "red"},
+{"id": "N3-1", "class": "red"},
+{"id": "N3-2", "class": "red"},
+{"id": "N3-3", "class": "red"},
+{"id": "N3-4", "class": "red"},
+{"id": "N3-5", "class": "red"},
+{"id": "N3-6", "class": "red"},
+{"id": "N3-7", "class": "red"},
+{"id": "N3-8", "class": "red"},
+{"id": "N4-1", "class": "red-elsewhere", "first": {"file": "tests/rig/money.rig.ts", "test": "the balance and the approval > one unit under the need: the first line is signed, the second is not, and the hold records the need, the reserve and the balance", "error": "AssertionError", "frames": ["tests/rig/money.rig.ts:172"]}},
+{"id": "N4-2", "class": "red"},
+{"id": "N4-3", "class": "red"},
+{"id": "N4-4", "class": "red"},
+{"id": "N4-5", "class": "red"},
+{"id": "71", "class": "red"},
+{"id": "72", "class": "red"},
+{"id": "73", "class": "red"},
+{"id": "N5-1", "class": "red-elsewhere", "first": {"file": "tests/rig/stop.rig.ts", "test": "the maker's stops > a move, a re-sign and a shutdown: every stop answered 'stopped' or 'already stopped', and Flow A's budget row the same before and after each", "error": "AssertionError", "frames": ["tests/rig/stop.rig.ts:76"]}},
+{"id": "N5-2", "class": "survived"},
+{"id": "N6-1", "class": "survived"},
+{"id": "N6-2", "class": "red"},
+{"id": "N6-3", "class": "red"},
+{"id": "N6-4", "class": "survived"},
+{"id": "N6-5", "class": "red"},
+{"id": "N6-6", "class": "red"},
+{"id": "N6-8", "class": "survived"},
+{"id": "N6-9", "class": "survived"},
+{"id": "N6-10", "class": "survived"},
+{"id": "N6-11", "class": "red"},
+{"id": "N6-12", "class": "red"},
+{"id": "N6-13", "class": "red"},
+{"id": "N6-14", "class": "not-run"},
+{"id": "N6-15", "class": "red"},
+{"id": "N7-1", "class": "survived"},
+{"id": "N7-2", "class": "red-elsewhere", "first": {"file": "tests/rig/cap.rig.ts", "test": "the cap > after the trip each standing quote is listed again after its acknowledged replacement, at ten and at twenty minutes, and Flow A never stands for more than the frozen residual less what has filled since", "error": "AssertionError", "frames": ["tests/rig/cap.rig.ts:84"]}},
+{"id": "N7-4", "class": "red"},
+{"id": "N7-5", "class": "red-elsewhere", "first": {"file": "tests/rig/cap.rig.ts", "test": "the frozen budget on a same-market post, on a rig of its own: room that a fill on the other side frees is never added > control, a replacement only after genuine release: the number moves, B's stop is answered with no hand-off; no replacement at the pass of the stop, and B's 90,400 at the new line at the next pass, while A gets nothing", "error": "AssertionError", "frames": ["tests/rig/cap.rig.ts:249"]}},
+{"id": "N7-6", "class": "red"},
+{"id": "N7-7", "class": "red-elsewhere", "first": {"file": "tests/rig/cap.rig.ts", "test": "the cap > after the trip a game verified later gets no quote, room a fill frees is not posted, and a move’s replacement carries only the room released", "error": "AssertionError", "frames": ["tests/rig/cap.rig.ts:108"]}},
+{"id": "N8-1", "class": "spec-error", "specError": {"hook": {"file": "tests/rig/fills.rig.ts", "error": "Error", "frames": ["src/records/index.ts:102", "src/loop/pass.ts:349", "src/loop/pass.ts:218", "src/cli/v3/run.ts:112", "tests/rig/maker.ts:449", "tests/rig/fills.rig.ts:36"]}}},
+{"id": "N8-2", "class": "red"},
+{"id": "N8-3", "class": "survived"},
+{"id": "N8-4", "class": "not-run"},
+{"id": "N8-5", "class": "red"},
+{"id": "N8-6", "class": "red"},
+{"id": "N9-1", "class": "red"},
+{"id": "N9-2", "class": "spec-error", "specError": {"first": {"file": "tests/rig/price.rig.ts", "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208", "error": "AssertionError", "frames": ["tests/rig/price.rig.ts:64"]}}},
+{"id": "N9-3", "class": "red"},
+{"id": "N9-4", "class": "red"},
+{"id": "N9-5", "class": "red"},
+{"id": "N9-6", "class": "red"},
+{"id": "N9-7", "class": "red"},
+{"id": "N9-4u", "class": "red"},
+{"id": "N5-2b", "class": "survived"},
+{"id": "N8-1b", "class": "red"},
+{"id": "N6-7b", "class": "red"},
+{"id": "N7-3r", "class": "red"},
+{"id": "N9-2b", "class": "red"},
+{"id": "N1-5b", "class": "survived"}
+]}

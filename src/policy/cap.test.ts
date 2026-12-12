@@ -7,6 +7,7 @@ import {
   capMessage,
   coinText,
   consumedSinceTrip,
+  droppedAboveFinal,
   evaluateCap,
   freezeTrip,
   frozenRoom,
@@ -15,7 +16,7 @@ import {
   type CapFill,
   type CapTrip,
 } from './cap.js';
-import { sideRoom, type LineBook, type Reservation } from './ledger.js';
+import { sideRoom, type FillSeen, type LineBook, type Reservation } from './ledger.js';
 import type { SideIndex } from './price.js';
 
 /** S and D: a dime a side, in units. */
@@ -160,6 +161,82 @@ describe('the cap’s trip, hold and release', () => {
     const books = [book(LINE, { risk: [DIME, 9_600n] }), book({ gameId: 99n, scorer: MONEYLINE, lineTicks: 0 }, { risk: [DIME, DIME] })];
     expect(matchedTotal(books, (g) => g === 99n)).toBe(109_600n);
     expect(matchedTotal(books, () => false)).toBe(309_600n);
+  });
+});
+
+/** Made-up accounts: the maker, and the bettor who takes its quote. */
+const MAKER: Address = '0x6666666666666666666666666666666666666666';
+const BETTOR: Address = '0x7777777777777777777777777777777777777777';
+/** The final tip in the dropped-fill cases. */
+const FINAL_TIP = 1_000n;
+/** The block above the final tip that the chain dropped, and the block above it that holds a transaction again. */
+const DROPPED_BLOCK = { number: FINAL_TIP + 1n, hash: hashOf(0xd1) };
+const AGAIN_BLOCK = { number: FINAL_TIP + 2n, hash: hashOf(0xa2) };
+/** Two made-up transactions, and the quote they fill. */
+const TX_1 = hashOf(0x7101);
+const TX_2 = hashOf(0x7102);
+const QUOTE = hashOf(1);
+/** The quote's odds tick; a lot of the maker's stake, and the bettor's stake against one lot at that tick. */
+const QUOTE_TICK = 204;
+const LOT = 100n;
+const BETTOR_LOT = 104n;
+/** The maker's stake in a cent bet at that tick: what the dropped fill took. */
+const A_CENT = 9_600n;
+/** The made-up market id and expiry the recorded fills carry. */
+const MARKET_ID = 7n;
+const FILL_EXPIRY = 1_796_176_559n;
+
+/** A fill of QUOTE on LINE's first side, as the maker records it: canonical, or in a block the chain dropped. */
+function fillSeen(canonical: boolean, block: { number: bigint; hash: Hex }, transactionHash: Hex, logIndex: number, makerRisk: bigint): FillSeen {
+  return {
+    canonical,
+    fill: {
+      blockNumber: block.number,
+      blockHash: block.hash,
+      transactionHash,
+      logIndex,
+      orderHash: QUOTE,
+      maker: MAKER,
+      taker: BETTOR,
+      gameId: LINE.gameId,
+      marketId: MARKET_ID,
+      scorer: LINE.scorer,
+      lineTicks: LINE.lineTicks,
+      makerPositionType: 0,
+      oddsTick: QUOTE_TICK,
+      makerRisk,
+      takerRisk: (makerRisk / LOT) * BETTOR_LOT,
+      orderRiskAmount: DIME,
+      nonce: 0n,
+      expiry: FILL_EXPIRY,
+      orderMinFill: 0n,
+    },
+  };
+}
+
+describe('the stake the cap holds for fills dropped above the final tip: only what the positions do not count', () => {
+  it('two fills of the quote in one transaction dropped, 6,000 and 3,600, and that transaction held again with one fill of 6,000: 3,600 is held', () => {
+    const seen = [fillSeen(false, DROPPED_BLOCK, TX_1, 0, 6_000n), fillSeen(false, DROPPED_BLOCK, TX_1, 1, 3_600n), fillSeen(true, AGAIN_BLOCK, TX_1, 0, 6_000n)];
+    expect(droppedAboveFinal(seen, FINAL_TIP, () => false)).toBe(3_600n);
+  });
+
+  it.each([
+    ['below it, 1,000', 8_600n, 1_000n],
+    ['equal to it, 9,600', 0n, A_CENT],
+    ['above it, 12,000', 0n, 12_000n],
+  ])('a dropped fill of 9,600 whose transaction is held again with a fill %s: %i is held', (_label, held, again) => {
+    const seen = [fillSeen(false, DROPPED_BLOCK, TX_1, 0, A_CENT), fillSeen(true, AGAIN_BLOCK, TX_1, 0, again)];
+    expect(droppedAboveFinal(seen, FINAL_TIP, () => false)).toBe(held);
+  });
+
+  it('two transactions of one quote, each dropped and held again: one 9,600 then 1,000, the other 1,000 then 9,600: the first’s 8,600 is held, the second’s surplus covering none of it', () => {
+    const seen = [
+      fillSeen(false, DROPPED_BLOCK, TX_1, 0, A_CENT),
+      fillSeen(false, DROPPED_BLOCK, TX_2, 1, 1_000n),
+      fillSeen(true, AGAIN_BLOCK, TX_1, 0, 1_000n),
+      fillSeen(true, AGAIN_BLOCK, TX_2, 1, A_CENT),
+    ];
+    expect(droppedAboveFinal(seen, FINAL_TIP, () => false)).toBe(8_600n);
   });
 });
 

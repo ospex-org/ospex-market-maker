@@ -5,7 +5,7 @@
 // courier's own records.
 
 import type { Hex } from 'viem';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
 
 import { MOVED, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
@@ -215,6 +215,7 @@ describe('never two numbers up at once', () => {
     const h = BigInt((signed[0]?.H as { number: string }).number);
 
     mr.holdNodeAt(h);
+    onTestFailed(() => mr.holdNodeAt(null));
     const atSame = mr.events(maker).length;
     await maker.pass();
     mr.holdNodeAt(null);

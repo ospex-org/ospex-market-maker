@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import { packNonce, splitNonce } from '@ospex/rules';
 import { encodeFunctionData, getAddress, toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, vi } from 'vitest';
 
 import { cancelAllInput } from '../../src/hand/build.js';
 import { claimOperation, readOperation, recordTransaction, type OperationRead } from '../../src/hold/journal.js';
@@ -208,6 +208,7 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     expect(old.size).toBe(2);
     const frozen = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     mr.holdNodeAt(frozen);
+    onTestFailed(() => mr.holdNodeAt(null));
     const from = mr.courier.seen.length;
     const before = mr.events(maker).length;
     maker = await mr.restart(maker);
@@ -507,6 +508,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     await mr.rig.mine(1);
     const q1 = await lostQ1();
     mr.holdNodeAt(behind);
+    onTestFailed(() => mr.holdNodeAt(null));
     await lose('ten-minutes');
     await maker.pass();
     await maker.pass();
@@ -536,6 +538,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     if (q1 === undefined) throw new Error('the lost instance listed no q1 at v1');
     expect(signedVersion(q1)).toBe(v1);
     mr.holdNodeAt(beforeC);
+    onTestFailed(() => mr.holdNodeAt(null));
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     vi.setSystemTime(Number((cTime - HOUR) * 1000n));
     try {
@@ -570,6 +573,10 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     const k = await blockOf(step.txHash);
     mr.holdNodeAt(k - 1n);
     mr.finalAt(k);
+    onTestFailed(() => {
+      mr.holdNodeAt(null);
+      mr.finalLag(0n);
+    });
     await maker.pass();
     console.log(`# H at K − 1, F at K: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
     expect(released()).toEqual([]);

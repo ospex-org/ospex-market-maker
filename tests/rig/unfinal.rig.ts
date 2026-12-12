@@ -2,7 +2,9 @@ import { getAddress, type Hex } from 'viem';
 import { describe, expect, it } from 'vitest';
 
 import type { PassReport } from '../../src/loop/pass.js';
+import { coinText } from '../../src/policy/cap.js';
 import { fillIdentity } from '../../src/policy/ledger.js';
+import { USDC_DECIMALS } from '../../src/pricing/constants.js';
 import { loadState, type StoredReservation, type StoredTrip } from '../../src/state/v3/index.js';
 import { contractHash, rawCall, rawHeader, receiptOnceMined } from './chain.js';
 import type { RigOrder } from './courier.js';
@@ -28,6 +30,8 @@ const CAP = '0.05';
 const CAP_UNITS = 50_000n;
 /** The cents made final before C's trip: five, 48,000, under the cap; a sixth reaches it. */
 const C_FINAL_CENTS = 5;
+/** D's cap once raised: above the six cents' matched total, 57,600, and at or under it with the dropped cent's 9,600 counted again. */
+const RAISED_CAP_UNITS = 60_000n;
 /** Every stake is whole lots of this many units. */
 const LOT = 100n;
 /** The primary type of an order's typed data, as the signing package builds it. */
@@ -360,6 +364,71 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       expect.soft(interval.map((i) => ({ label: i.label, trip: i.trip }))).toEqual(interval.map((i) => ({ label: i.label, trip })));
       expect.soft(caps.map((e) => e.kind)).toEqual(['capHeld']);
       expect.soft(onLater).toEqual([]);
+    } finally {
+      await mr.close();
+    }
+  });
+
+  it("D: the cap tripped by a fill above the final tip, that fill's block replaced and the same transaction included again above the final tip, so the maker holds a dropped and a canonical record of the one fill; the cap then raised by a restart to above the matched total and under it with the dropped record counted again: the trip is released as a raised cap releases it", async () => {
+    const mr = await startMakerRig('mm_unfinal_d');
+    try {
+      const maker = await openReleased(mr, { cap: CAP });
+      const w = watch(mr, maker, 'D');
+      const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+      await w.pass('quoted');
+      const qa = liveQuote(maker, game.gameId, 0);
+      expect([qa.oddsTick, qa.riskAmount]).toEqual([QUOTED_TICK, DIME]);
+      const matched = async (): Promise<bigint> => (await mr.position(game.gameId, qa.scorer, qa.lineTicks, 0)).risk + (await mr.position(game.gameId, qa.scorer, qa.lineTicks, 1)).risk;
+      for (let i = 0; i < C_FINAL_CENTS; i++) await cent(mr, qa.orderHash);
+      await w.pass('five cents final');
+      expect(await matched()).toBe(BigInt(C_FINAL_CENTS) * A_CENT_AT_204);
+      expect(savedTrip(maker)).toBeNull();
+      const f0 = await headNumber(mr);
+      mr.finalAt(f0);
+      const snap = await snapshot(mr);
+      const sixth = await cent(mr, qa.orderHash);
+      const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [sixth.tx])) as Hex;
+      await w.pass('the trip');
+      const trip = savedTrip(maker);
+      if (trip === null) throw new Error('the sixth cent did not trip the cap');
+      console.log(`# D, the original trip as saved: ${text(trip)}`);
+
+      await replaceAbove(mr, maker, snap, f0);
+      expect((await rawHeader(mr.rig, sixth.number)).hash).not.toBe(sixth.hash);
+      await w.pass('replaced');
+      await w.pass('replaced, a second pass');
+      expect(await mr.rig.rpc('eth_sendRawTransaction', [raw])).toBe(sixth.tx);
+      const restored = await receiptOnceMined(mr.rig, sixth.tx);
+      await w.pass('included again above the final tip');
+      const final = maker.state().finalSeen;
+      const records = maker
+        .state()
+        .fills.filter((f) => f.fill.transactionHash.toLowerCase() === sixth.tx)
+        .map((f) => ({ canonical: f.canonical, blockNumber: f.fill.blockNumber, blockHash: f.fill.blockHash.toLowerCase(), orderHash: f.fill.orderHash.toLowerCase(), makerRisk: f.fill.makerRisk }))
+        .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : 1));
+      const dropped = maker.state().fills.filter((f) => !f.canonical);
+      const canonicalMatched = await matched();
+      console.log(`# D, the sixth cent ${sixth.tx}: dropped from block ${sixth.number} ${sixth.hash}, included again in block ${BigInt(restored.blockNumber)} ${restored.blockHash}; the maker's records of it ${text(records)}; every noncanonical record ${text(dropped.map((f) => fillIdentity(f.fill)))}; final tip ${final?.number} ${final?.hash}; the chain's matched total ${canonicalMatched}`);
+      expect(records).toEqual([
+        { canonical: false, blockNumber: sixth.number, blockHash: sixth.hash, orderHash: qa.orderHash.toLowerCase(), makerRisk: A_CENT_AT_204 },
+        { canonical: true, blockNumber: BigInt(restored.blockNumber), blockHash: restored.blockHash.toLowerCase(), orderHash: qa.orderHash.toLowerCase(), makerRisk: A_CENT_AT_204 },
+      ]);
+      expect(dropped.map((f) => f.fill.transactionHash.toLowerCase())).toEqual([sixth.tx]);
+      expect(final !== null && records.every((r) => r.blockNumber > final.number)).toBe(true);
+      expect(mr.events(maker).filter((e) => e.kind === 'gameEnded')).toEqual([]);
+      expect(canonicalMatched).toBe(trip.matchedAtTrip);
+      expect(savedTrip(maker)).toEqual(trip);
+      expect(canonicalMatched < RAISED_CAP_UNITS && RAISED_CAP_UNITS <= canonicalMatched + A_CENT_AT_204).toBe(true);
+
+      const raised = await mr.restart(maker, { cap: coinText(RAISED_CAP_UNITS, USDC_DECIMALS) });
+      expect(raised.deps.settings.cap).toBe(RAISED_CAP_UNITS);
+      const report = await watch(mr, raised, 'D').pass('the cap raised');
+      expect(report.kind).toBe('complete');
+      expect(raised.state().finalSeen?.number).toBe(final?.number);
+      const caps = mr.events(raised).filter((e) => e.kind === 'capHeld' || e.kind === 'capReleased');
+      const after = { trip: savedTrip(raised), caps: caps.map((e) => (e.kind === 'capReleased' ? { kind: e.kind, matched: e.matched, threshold: e.threshold } : { kind: e.kind })) };
+      console.log(`# D, the cap raised to ${RAISED_CAP_UNITS}: the matched total ${canonicalMatched}, with the dropped record counted again ${canonicalMatched + A_CENT_AT_204}; the saved trip and cap records after the pass ${text(after)}`);
+      expect(after).toEqual({ trip: null, caps: [{ kind: 'capHeld' }, { kind: 'capReleased', matched: String(canonicalMatched), threshold: String(CAP_UNITS) }] });
     } finally {
       await mr.close();
     }

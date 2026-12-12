@@ -1,4 +1,4 @@
-import { getAddress, type Hex } from 'viem';
+import { decodeFunctionData, getAddress, parseTransaction, type Abi, type Hex } from 'viem';
 import { describe, expect, it } from 'vitest';
 
 import type { PassReport } from '../../src/loop/pass.js';
@@ -6,7 +6,7 @@ import { coinText } from '../../src/policy/cap.js';
 import { fillIdentity } from '../../src/policy/ledger.js';
 import { USDC_DECIMALS } from '../../src/pricing/constants.js';
 import { loadState, type StoredReservation, type StoredTrip } from '../../src/state/v3/index.js';
-import { contractHash, rawCall, rawHeader, receiptOnceMined } from './chain.js';
+import { contractHash, orders, rawCall, rawHeader, receiptOnceMined } from './chain.js';
 import type { RigOrder } from './courier.js';
 import { CENT, GOLDEN, openReleased, startMakerRig, type MakerOnRig, type MakerRig } from './maker.js';
 
@@ -34,6 +34,18 @@ const C_FINAL_CENTS = 5;
 const RAISED_CAP_UNITS = 60_000n;
 /** Every stake is whole lots of this many units. */
 const LOT = 100n;
+/**
+ * E: the rig account that rests a quote of its own on the maker's side, at 204, to take most of the sixth cent's taking
+ * order; registered as a courier by itself and the taker, it sends that Cross to the matching contract from its own
+ * key, so the relay's sender keeps the nonce the sixth cent's transaction is sent again with.
+ */
+const E_OTHER_ACCOUNT = 11;
+/** E: that quote's stake, 86 lots: they take 8,944 of the cent's 10,000 and leave it 1,056, ten lots at 204. */
+const E_OTHER_REST = 8_600n;
+/** E: what the sixth cent fills of the maker's quote when it is included again after that: ten lots. */
+const E_AGAIN = 1_000n;
+/** E: the other account's quote's life, in seconds. */
+const E_REST_LIFE = 600n;
 /** The primary type of an order's typed data, as the signing package builds it. */
 const ORDER_TYPE = 'OspexOrder';
 /** The golden spread, served again to a game that was listed without it. */
@@ -429,6 +441,95 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const after = { trip: savedTrip(raised), caps: caps.map((e) => (e.kind === 'capReleased' ? { kind: e.kind, matched: e.matched, threshold: e.threshold } : { kind: e.kind })) };
       console.log(`# D, the cap raised to ${RAISED_CAP_UNITS}: the matched total ${canonicalMatched}, with the dropped record counted again ${canonicalMatched + A_CENT_AT_204}; the saved trip and cap records after the pass ${text(after)}`);
       expect(after).toEqual({ trip: null, caps: [{ kind: 'capHeld' }, { kind: 'capReleased', matched: String(canonicalMatched), threshold: String(CAP_UNITS) }] });
+    } finally {
+      await mr.close();
+    }
+  });
+
+  it("E: the cap tripped by a fill above the final tip, that fill's block replaced, and the same transaction included again above the final tip filling less of the quote than before, a positive amount, so the matched total stays under the unchanged cap: the original trip stays saved and held at that pass and the next, and no budget key it gives no room is signed for", async () => {
+    const mr = await startMakerRig('mm_unfinal_e');
+    try {
+      const maker = await openReleased(mr, { cap: CAP });
+      const w = watch(mr, maker, 'E');
+      const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+      await w.pass('quoted');
+      const qa = liveQuote(maker, game.gameId, 0);
+      expect([qa.oddsTick, qa.riskAmount]).toEqual([QUOTED_TICK, DIME]);
+      const matched = async (): Promise<bigint> => (await mr.position(game.gameId, qa.scorer, qa.lineTicks, 0)).risk + (await mr.position(game.gameId, qa.scorer, qa.lineTicks, 1)).risk;
+      for (let i = 0; i < C_FINAL_CENTS; i++) await cent(mr, qa.orderHash);
+      await w.pass('five cents final');
+      const beforeTrip = await matched();
+      expect(beforeTrip).toBe(BigInt(C_FINAL_CENTS) * A_CENT_AT_204);
+      expect(savedTrip(maker)).toBeNull();
+      const later = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+      const other = mr.rig.account(E_OTHER_ACCOUNT);
+      await mr.rig.fund(other);
+      for (const who of [other, mr.rig.accounts.taker]) await mr.rig.write(who, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'registerCourier', [other.address]);
+      const f0 = await headNumber(mr);
+      mr.finalAt(f0);
+      const snap = await snapshot(mr);
+      const sixth = await cent(mr, qa.orderHash);
+      const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [sixth.tx])) as Hex;
+      const bet = decodeFunctionData({ abi: mr.rig.abis.OspexCourierRelay as Abi, data: parseTransaction(raw).data ?? '0x' }).args?.[0] as { order: RigOrder; signature: Hex };
+      const fromTrip = w.signed.length;
+      await w.pass('the trip');
+      const trip = savedTrip(maker);
+      if (trip === null) throw new Error('the sixth cent did not trip the cap');
+      expect([trip.threshold, trip.matchedAtTrip]).toEqual([CAP_UNITS, beforeTrip + A_CENT_AT_204]);
+      const laterKeys = [0, 1].map((side) => `${later.gameId}:${getAddress(qa.scorer)}:${side}`);
+      expect(trip.allotments.filter((a) => laterKeys.includes(a.key))).toEqual([]);
+      console.log(`# E, the original trip as saved: ${text(trip)}; the later game's budget keys, with no allotment: ${text(laterKeys)}`);
+
+      await replaceAbove(mr, maker, snap, f0);
+      expect((await rawHeader(mr.rig, sixth.number)).hash).not.toBe(sixth.hash);
+      await w.pass('replaced');
+      await w.pass('replaced, a second pass');
+      const o = await orders();
+      const rest: RigOrder = { ...o.orderOn(mr.rig, other, { expiry: (await mr.rig.time()) + E_REST_LIFE, gameId: game.gameId, scorer: qa.scorer, lineTicks: qa.lineTicks, oddsTick: QUOTED_TICK, riskAmount: E_OTHER_REST, minFill: 0n }), positionType: 0 };
+      const restSignature = await o.sign(other, rest, Number(await mr.rig.rpc('eth_chainId', [])), mr.rig.addresses.matching);
+      const toOther = await mr.rig.write(other, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cross', [bet, [{ order: rest, signature: restSignature }]]);
+      const toOtherBlock = await receiptOnceMined(mr.rig, toOther);
+      const at = await headNumber(mr);
+      const betHash = await contractHash(mr.rig, bet.order, at);
+      const restHash = await contractHash(mr.rig, rest, at);
+      const betTaken = await filledRisk(mr, betHash);
+      expect(await filledRisk(mr, restHash)).toBe(E_OTHER_REST);
+      expect(await filledRisk(mr, qa.orderHash)).toBe(beforeTrip);
+      expect(await mr.rig.rpc('eth_sendRawTransaction', [raw])).toBe(sixth.tx);
+      const restored = await receiptOnceMined(mr.rig, sixth.tx);
+      expect(restored.blockHash.toLowerCase()).not.toBe(sixth.hash);
+      console.log(`# E, the smaller inclusion: the sixth cent's taking order ${betHash} (stake ${bet.order.riskAmount}) crossed against the other account's quote ${restHash} (stake ${E_OTHER_REST}) in ${toOther}, block ${BigInt(toOtherBlock.blockNumber)} ${toOtherBlock.blockHash}: the taking order then filled ${betTaken}; the sixth cent included again in block ${BigInt(restored.blockNumber)} ${restored.blockHash}: the taking order now filled ${await filledRisk(mr, betHash)}, the maker's quote ${await filledRisk(mr, qa.orderHash)}`);
+
+      const interval: Array<{ label: string; trip: StoredTrip | null; matched: bigint }> = [];
+      for (const label of ['included again above the final tip, filling less', 'included again, the next pass']) {
+        await w.pass(label);
+        interval.push({ label, trip: savedTrip(maker), matched: await matched() });
+      }
+      const final = maker.state().finalSeen;
+      const records = maker
+        .state()
+        .fills.filter((f) => f.fill.transactionHash.toLowerCase() === sixth.tx)
+        .map((f) => ({ canonical: f.canonical, blockNumber: f.fill.blockNumber, blockHash: f.fill.blockHash.toLowerCase(), orderHash: f.fill.orderHash.toLowerCase(), makerRisk: f.fill.makerRisk }))
+        .sort((a, b) => (a.blockNumber < b.blockNumber ? -1 : 1));
+      const dropped = maker.state().fills.filter((f) => !f.canonical);
+      const caps = mr.events(maker).filter((e) => e.kind === 'capHeld' || e.kind === 'capReleased');
+      const onLater = (await named(mr, w.signed.slice(fromTrip))).filter((s) => s.gameId === later.gameId);
+      console.log(`# E, the sixth cent ${sixth.tx}: the maker's records of it ${text(records)}; every noncanonical record ${text(dropped.map((f) => fillIdentity(f.fill)))}; final tip ${final?.number} ${final?.hash}`);
+      console.log(`# E, the trip saved at each pass: ${text(interval.map((i) => ({ label: i.label, matched: i.matched, same: text(i.trip) === text(trip), trip: i.trip })))}`);
+      console.log(`# E, cap records: ${text(caps)}`);
+      console.log(`# E, signatures from the trip on: ${text(await named(mr, w.signed.slice(fromTrip)))}`);
+      expect(records).toEqual([
+        { canonical: false, blockNumber: sixth.number, blockHash: sixth.hash, orderHash: qa.orderHash.toLowerCase(), makerRisk: A_CENT_AT_204 },
+        { canonical: true, blockNumber: BigInt(restored.blockNumber), blockHash: restored.blockHash.toLowerCase(), orderHash: qa.orderHash.toLowerCase(), makerRisk: E_AGAIN },
+      ]);
+      expect(dropped.map((f) => f.fill.transactionHash.toLowerCase())).toEqual([sixth.tx]);
+      expect(final !== null && final.number === f0 && records.every((r) => r.blockNumber > final.number)).toBe(true);
+      expect(mr.events(maker).filter((e) => e.kind === 'gameEnded')).toEqual([]);
+      expect(interval.map((i) => i.matched)).toEqual([beforeTrip + E_AGAIN, beforeTrip + E_AGAIN]);
+      expect(beforeTrip + E_AGAIN < CAP_UNITS).toBe(true);
+      expect(interval.map((i) => ({ label: i.label, trip: i.trip }))).toEqual(interval.map((i) => ({ label: i.label, trip })));
+      expect(caps.map((e) => e.kind)).toEqual(['capHeld']);
+      expect(onLater).toEqual([]);
     } finally {
       await mr.close();
     }

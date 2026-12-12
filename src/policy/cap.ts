@@ -54,21 +54,32 @@ export function matchedTotal(books: readonly LineBook[], ended: (gameId: bigint)
   return books.filter((b) => !ended(b.line.gameId)).reduce((sum, b) => sum + b.risk[0] + b.risk[1], 0n);
 }
 
-/** A fill as its transaction and the signature it filled: the same in whichever block holds that transaction. */
-function transactionFill(s: FillSeen): string {
-  return `${s.fill.transactionHash.toLowerCase()}:${s.fill.orderHash.toLowerCase()}`;
+/**
+ * Each transaction's stake in each signature it filled, from the fills given: keyed by the two hashes, so the same in
+ * whichever block holds the transaction, and summed over every fill of that signature in it.
+ */
+function stakeByTransactionFill(seen: readonly FillSeen[]): Map<string, bigint> {
+  const out = new Map<string, bigint>();
+  for (const s of seen) {
+    const key = `${s.fill.transactionHash.toLowerCase()}:${s.fill.orderHash.toLowerCase()}`;
+    out.set(key, (out.get(key) ?? 0n) + s.fill.makerRisk);
+  }
+  return out;
 }
 
 /**
  * The maker's stake in fills the chain dropped from blocks above the final tip, on games that have not ended: stake the
- * chain may still hold again before those blocks are final. A dropped fill whose transaction the chain holds again, with
- * a canonical fill of the same signature, is not counted: the positions already count what that transaction filled.
+ * chain may still hold again before those blocks are final. A transaction's dropped stake in a signature is counted less
+ * its canonical stake in that signature now, never below zero: what is left out is stake the positions count, and each
+ * canonical fill leaves out at most its own stake, once.
  */
 export function droppedAboveFinal(seen: readonly FillSeen[], finalTipNumber: bigint, ended: (gameId: bigint) => boolean): bigint {
-  const heldAgain = new Set(seen.filter((s) => s.canonical).map(transactionFill));
-  return seen
-    .filter((s) => !s.canonical && s.fill.blockNumber > finalTipNumber && !ended(s.fill.gameId) && !heldAgain.has(transactionFill(s)))
-    .reduce((sum, s) => sum + s.fill.makerRisk, 0n);
+  const heldAgain = stakeByTransactionFill(seen.filter((s) => s.canonical));
+  const dropped = stakeByTransactionFill(seen.filter((s) => !s.canonical && s.fill.blockNumber > finalTipNumber && !ended(s.fill.gameId)));
+  return [...dropped].reduce((sum, [key, stake]) => {
+    const left = stake - (heldAgain.get(key) ?? 0n);
+    return left > 0n ? sum + left : sum;
+  }, 0n);
 }
 
 /** The trip, frozen at this cut: each budget key's counted remainder, each signature counted once by its hash. */

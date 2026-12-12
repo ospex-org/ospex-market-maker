@@ -317,9 +317,7 @@ export function collect(receipts: Receipt[], manifest: Manifest, expected: Expec
     if (notRun !== undefined) {
       const equal = want?.rowClass === 'not-run';
       if (!equal) differing.push(id);
-      const tally = classes['not-run'];
-      if (tally !== undefined) tally.observed += 1;
-      lines.push(`ROW ${id} expected ${want?.rowClass ?? 'NONE'} observed not-run credited no ${equal ? 'equal' : 'DIFFERS'} reason ${notRun.reason}`);
+      lines.push(`ROW ${id} expected ${want?.rowClass ?? 'NONE'} NOT RUN credited no ${equal ? 'equal' : 'DIFFERS'} reason ${notRun.reason}`);
       continue;
     }
     const result = rows.find((row) => row.id === id);

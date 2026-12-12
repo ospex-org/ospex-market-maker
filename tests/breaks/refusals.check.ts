@@ -314,6 +314,8 @@ describe('the collector', () => {
     expect(held.ok).toBe(true);
     expect(held.totals).toMatchObject({ expected: 4, observed: 3, notRun: 1, credited: 1, missing: [], duplicate: [], extra: [], differing: [] });
     expect(held.lines).toHaveLength(4);
+    expect(held.totals.classes['not-run']).toEqual({ expected: 1, observed: 0 });
+    expect(held.lines[3]).toBe('ROW N expected not-run NOT RUN credited no equal reason no case');
   });
 
   it('reads a receipt back as it was written', () => {

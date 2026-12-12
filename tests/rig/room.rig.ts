@@ -6,7 +6,7 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
 
 import { CENT, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
@@ -72,6 +72,30 @@ async function stopsAnswered(m: MakerOnRig, from: number, hashes: readonly strin
 }
 
 const signedFor = (lines: readonly EventLine[], gameId: bigint): EventLine[] => lines.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === gameId.toString());
+
+/** How often, and how many times, a wait on the rig's own events looks again: 30 seconds in all. */
+const WAIT_POLL_MS = 50;
+const WAIT_POLLS = 600;
+
+/** Waits until `ready` is true; throws, naming what it waited for, if it never is. */
+async function until(what: string, ready: () => boolean): Promise<void> {
+  for (let i = 0; i < WAIT_POLLS; i++) {
+    if (ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
+  }
+  throw new Error(`never seen: ${what}`);
+}
+
+/** The courier block after the stop that the maker's saved state holds for each quote given; throws if one has none. */
+function blocksAfterStop(m: MakerOnRig, hashes: readonly string[]): bigint[] {
+  if (hashes.length === 0) throw new Error('the premise: no stopped quote to read');
+  const saved = new Map(m.state().reservations.map((s) => [s.orderHash.toLowerCase(), s.courierBlockAfterStop]));
+  return hashes.map((h) => {
+    const block = saved.get(h.toLowerCase());
+    if (block === undefined || block === null) throw new Error(`the premise: no courier block after the stop is saved for ${h}`);
+    return block;
+  });
+}
 
 describe('the room it signs', () => {
   it('eleven cents take the Bucks side whole: no Bucks quote after a kill and start; none either with the records gone, once the hand step has ended the hold', async () => {
@@ -176,8 +200,30 @@ describe('the room it signs', () => {
     await mr.rig.mine(1);
     const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     mr.holdNodeAt(below, { headerOnly: true });
+    onTestFailed(() => mr.holdNodeAt(null));
+    let letStopsGo: () => void = () => undefined;
+    let letImmediateGo: () => void = () => undefined;
+    mr.courier.once('POST', '/v1/stops', { hold: new Promise<void>((resolve) => (letStopsGo = resolve)) });
     const from = mr.events(maker).length;
     const looping = maker.loop(1, new AbortController().signal);
+    onTestFailed(async () => {
+      letStopsGo();
+      letImmediateGo();
+      await looping.catch(() => undefined);
+    });
+    await until("the ordinary pass's stops held at the courier's proxy", () => mr.courier.holding === 1);
+    mr.courier.once('GET', '/v1/status', { hold: new Promise<void>((resolve) => (letImmediateGo = resolve)) });
+    await mr.rig.mine(1);
+    letStopsGo();
+    const woken = (): EventLine | undefined => mr.events(maker).slice(from).find((e) => e.kind === 'immediatePass');
+    await until("the immediate pass held at its first courier read", () => woken() !== undefined && mr.courier.holding === 1);
+    const afterStop = blocksAfterStop(maker, old.map((q) => q.orderHash));
+    const woke = woken();
+    console.log(`# the premise: the held header ${below}; the courier block after the stop ${afterStop.join(', ')}; the immediate pass woke at ${String(woke?.block)}`);
+    for (const block of afterStop) expect(below, 'the premise: the held header below the courier block after the stop').toBeLessThan(block);
+    const highest = afterStop.reduce((a, b) => (b > a ? b : a));
+    expect(BigInt(String(woke?.block)), "the premise: the immediate pass's wake-up read at or past the courier block after the stop").toBeGreaterThanOrEqual(highest);
+    letImmediateGo();
     await stopsAnswered(maker, from, old.map((q) => q.orderHash));
     await mr.rig.mine(2);
     const loop = await looping;
@@ -190,6 +236,7 @@ describe('the room it signs', () => {
     mr.holdNodeAt(null);
     await maker.pass();
     expect(signedFor(mr.events(maker).slice(from), game.gameId)).toHaveLength(2);
+    for (const e of signedFor(mr.events(maker).slice(from), game.gameId)) expect(BigInt((e.H as { number: string }).number), "the next pass's header at or past the courier block after the stop").toBeGreaterThanOrEqual(highest);
     expect(await sideOf(game.gameId, 0)).toEqual([[204, '100000']]);
     expect(await sideOf(game.gameId, 1)).toEqual([[204, '100000']]);
   });

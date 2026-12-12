@@ -118,7 +118,7 @@ export function baselineOf(json: string): Expected[] {
       rowClass: classOf(item.get('class'), `${id}: class`),
       first: item.has('first') ? failureOf(item.get('first'), `${id}: first`) : null,
       specError: diagnosticOf(item.get('specError'), `${id}: specError`),
-      allowedHook: item.has('allowedHook') ? hookOf(item.get('allowedHook'), `${id}: allowedHook`) : null,
+      allowedHook: item.has('allowedHook') ? { ...hookOf(item.get('allowedHook'), `${id}: allowedHook`), skipped: whole(fields(item.get('allowedHook'), `${id}: allowedHook`).get('skipped'), `${id}: allowedHook: skipped`) } : null,
     };
   });
 }

@@ -117,14 +117,19 @@ export interface Row {
   witnesses: Failure[];
 }
 
+/** A failed hook allowed in a red row's other file: the exact hook, and how many of its file's cases it skips. */
+export interface AllowedHook extends HookFailure {
+  skipped: number;
+}
+
 /**
  * A row's declared exception, held by its baseline line. A spec error's exact diagnostic makes the row a spec error, with
- * no credit, when the planted run shows exactly that. An allowed hook excuses exactly that failed hook, and its file's
- * skipped cases, in a red row whose witnesses are in its other files.
+ * no credit, when the planted run shows exactly that. An allowed hook excuses exactly that failed hook and exactly its
+ * count of skipped cases in its file, in a red row whose witnesses are in its other files.
  */
 export interface Declared {
   specError: Diagnostic | null;
-  allowedHook: HookFailure | null;
+  allowedHook: AllowedHook | null;
 }
 
 /** A baseline line: the class the row has today, for a red elsewhere the first failed case it shows, and its declared exception. */
@@ -257,9 +262,10 @@ function hookOf(module: ModuleSeen, error: ErrorSeen): HookFailure {
 /**
  * The faults of a completed run, whatever its phase: it ended by itself, its report names exactly the row's files, no
  * error went unhandled, and every case ran and passed or failed. A declared hook alone excuses its file's failed hook
- * and its skipped cases, and only when the hook is exactly the one declared.
+ * and its skipped cases, and only when the hook is exactly the one declared and, where a count is declared, it skipped
+ * exactly that many.
  */
-export function completedFaults(phase: string, ending: Ending, report: Report | null, files: string[], declaredHook: HookFailure | null): string[] {
+export function completedFaults(phase: string, ending: Ending, report: Report | null, files: string[], declaredHook: HookFailure | null, declaredSkips: number | null): string[] {
   const ended = endingFaults(phase, ending, report);
   if (ended.length > 0 || report === null) return ended;
   const faults: string[] = [];
@@ -268,8 +274,11 @@ export function completedFaults(phase: string, ending: Ending, report: Report | 
   if (!sameList([...reported].sort(), [...files].sort()) || duplicates(reported).length > 0) faults.push(`${FAULT.selection}: ${phase}: ran ${JSON.stringify(reported)}, the row's ${JSON.stringify(files)}`);
   if (report.unhandled.length > 0) faults.push(`${FAULT.unhandled}: ${phase}: ${report.unhandled.map((error) => error.name).join(', ')}`);
   for (const module of report.modules) {
-    const excused = declaredHook !== null && module.file === declaredHook.file && module.errors.length === 1 && module.errors.every((error) => sameHook(hookOf(module, error), declaredHook));
-    if (module.errors.length > 0 && !excused) faults.push(`${FAULT.hook}: ${phase}: ${module.file}: ${module.errors.map((error) => `${error.name} at ${error.frames[0] ?? 'no frame'}`).join(', ')}`);
+    const skips = module.cases.filter((item) => item.state === SKIPPED).length;
+    const sameAsDeclared = declaredHook !== null && module.file === declaredHook.file && module.errors.length === 1 && module.errors.every((error) => sameHook(hookOf(module, error), declaredHook));
+    const excused = sameAsDeclared && (declaredSkips === null || skips === declaredSkips);
+    if (sameAsDeclared && !excused) faults.push(`${FAULT.hook}: ${phase}: ${module.file}: the declared hook skipped ${skips} cases, not ${declaredSkips}`);
+    else if (module.errors.length > 0 && !excused) faults.push(`${FAULT.hook}: ${phase}: ${module.file}: ${module.errors.map((error) => `${error.name} at ${error.frames[0] ?? 'no frame'}`).join(', ')}`);
     for (const item of module.cases) {
       if (item.mode === 'skip') faults.push(`${FAULT.skipped}: ${phase}: ${module.file} > ${item.name}`);
       else if (item.mode === 'todo') faults.push(`${FAULT.todo}: ${phase}: ${module.file} > ${item.name}`);
@@ -283,7 +292,7 @@ export function completedFaults(phase: string, ending: Ending, report: Report | 
 
 /** The faults of a green phase: a completed run whose every case passed, exit 0, and the same cases as the own green. */
 export function greenFaults(phase: string, ending: Ending, report: Report | null, files: string[], ownCases: string[] | null): string[] {
-  const faults = completedFaults(phase, ending, report, files, null);
+  const faults = completedFaults(phase, ending, report, files, null, null);
   if (report === null || faults.length > 0) return faults;
   const cases = report.modules.flatMap((module) => module.cases);
   if (cases.length === 0) faults.push(`${FAULT.noTests}: ${phase}`);
@@ -336,8 +345,8 @@ function diagnosticSeen(diagnostic: Diagnostic, report: Report, files: string[])
  * spec error's hook or an allowed hook may fail a hook.
  */
 export function observePlanted(row: Row, declared: Declared, ending: Ending, report: Report | null, ownCases: string[] | null): Observed {
-  const declaredHook = declared.specError !== null && 'hook' in declared.specError ? declared.specError.hook : declared.allowedHook;
-  const faults = completedFaults('planted', ending, report, row.tests, declaredHook);
+  const specHook = declared.specError !== null && 'hook' in declared.specError ? declared.specError.hook : null;
+  const faults = specHook !== null ? completedFaults('planted', ending, report, row.tests, specHook, null) : completedFaults('planted', ending, report, row.tests, declared.allowedHook, declared.allowedHook?.skipped ?? null);
   if (report === null || faults.length > 0) return { rowClass: null, faults, found: row.witnesses.map(() => false), first: null };
   if (ownCases !== null && !sameList(caseIds(report), ownCases)) faults.push(`${FAULT.cases}: planted: not the own green's cases`);
   const cases = report.modules.flatMap((module) => module.cases);

@@ -1437,6 +1437,7 @@
   },
   {
    "id": "N8-5",
+   "note": "Not credited. Its case ends on the maker's own Error before any assertion runs, so the runner holds it as a spec error with that Error as its declared first failure. The spec is not wrong: the row moves when its case gets an assertion.",
    "config": "rig",
    "tests": [
     "tests/rig/fills.rig.ts"

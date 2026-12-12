@@ -183,7 +183,7 @@ describe('the planted phase', () => {
   it('is red with an allowed hook in another file when the witness is found there, and invalid for any other hook', () => {
     const both = row({ tests: [OTHER, FILE] });
     const own = [...OWN, `${OTHER} > ${CASE}`, `${OTHER} > ${NEXT}`].sort();
-    const allowed = { ...NONE, allowedHook: { ...HOOK, file: OTHER } };
+    const allowed = { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: 2 } };
     const seen = (frames: string[]): Report => ({ reason: 'failed', unhandled: [], modules: [hookRun(OTHER, frames, skipped), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] });
     expect(observePlanted(both, allowed, RED, seen(HOOK.frames), own)).toMatchObject({ rowClass: 'red', faults: [], found: [true] });
     const undeclared = observePlanted(both, NONE, RED, seen(HOOK.frames), own);
@@ -195,6 +195,19 @@ describe('the planted phase', () => {
     expect(another.faults.filter((fault) => fault.startsWith(FAULT.hook))).toHaveLength(1);
     const twice: Report = { ...seen(HOOK.frames), modules: [{ ...hookRun(OTHER, HOOK.frames, skipped), errors: [{ name: 'Error', message: 'h', frames: HOOK.frames }, { name: 'Error', message: 'h', frames: HOOK.frames }] }, { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
     expect(observePlanted(both, allowed, RED, twice, own).rowClass).toBeNull();
+  });
+
+  it('refuses an allowed hook that skipped another count of cases than its declared one', () => {
+    const both = row({ tests: [OTHER, FILE] });
+    const own = [...OWN, `${OTHER} > ${CASE}`, `${OTHER} > ${NEXT}`].sort();
+    const seen: Report = { reason: 'failed', unhandled: [], modules: [hookRun(OTHER, HOOK.frames, skipped), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
+    for (const count of [1, 3]) {
+      const observed = observePlanted(both, { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: count } }, RED, seen, own);
+      expect(observed.rowClass).toBeNull();
+      expect(observed.faults.filter((fault) => fault.startsWith(FAULT.hook))).toEqual([`${FAULT.hook}: planted: ${OTHER}: the declared hook skipped 2 cases, not ${count}`]);
+    }
+    const oneRan: Report = { ...seen, modules: [hookRun(OTHER, HOOK.frames, [skipped[0] ?? passed(CASE), passed(NEXT)]), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
+    expect(observePlanted(both, { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: 2 } }, RED, oneRan, own).rowClass).toBeNull();
   });
 });
 
@@ -278,8 +291,8 @@ describe("the battery's committed files", () => {
     expect(faultsWith({ rowClass: 'red', first: null, specError: { first: { ...WITNESS, file: own } }, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
     expect(faultsWith({ rowClass: 'spec-error', first: null, specError: null, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
     expect(faultsWith({ rowClass: 'spec-error', first: null, specError: { hook: { ...HOOK, file: 'tests/rig/none.rig.ts' } }, allowedHook: null }).some((fault) => fault.includes('outside its tests'))).toBe(true);
-    expect(faultsWith({ rowClass: 'survived', first: null, specError: null, allowedHook: { ...HOOK, file: own } }).some((fault) => fault.includes('an allowed hook goes with red alone'))).toBe(true);
-    expect(faultsWith({ rowClass: 'red', first: null, specError: null, allowedHook: { ...HOOK, file: own } }).some((fault) => fault.includes('not in another file'))).toBe(true);
+    expect(faultsWith({ rowClass: 'survived', first: null, specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('an allowed hook goes with red alone'))).toBe(true);
+    expect(faultsWith({ rowClass: 'red', first: null, specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('not in another file'))).toBe(true);
   });
 
   it('refuse a renamed, repeated or excluded id, a witness outside its tests, and a part that drops or repeats a row', () => {

@@ -6,7 +6,7 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
 
 import { CENT, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
@@ -176,6 +176,7 @@ describe('the room it signs', () => {
     await mr.rig.mine(1);
     const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     mr.holdNodeAt(below, { headerOnly: true });
+    onTestFailed(() => mr.holdNodeAt(null));
     const from = mr.events(maker).length;
     const looping = maker.loop(1, new AbortController().signal);
     await stopsAnswered(maker, from, old.map((q) => q.orderHash));

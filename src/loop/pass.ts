@@ -653,6 +653,7 @@ class PassWork {
   async sendStops(fresh: ReadonlyArray<{ hash: Hex; reason: StopReason }>): Promise<number> {
     const { settings, set, signer, courier, writer } = this.#deps;
     const m = this.#memory;
+    this.#blockAfterAnswers = null;
     const reasons = new Map<string, StopReason>(fresh.map((f) => [lower(f.hash), f.reason]));
     for (const k of m.start.unknown.keys()) reasons.set(k, 'start');
     for (const f of fresh) {
@@ -863,7 +864,7 @@ class PassWork {
       const state = stateOfRecord(answer.record);
       writer.write('postAnswer', { orderHash: hash, answer: answer.kind, status: answer.status, state: answer.record.state, ended: answer.record.ended, receivedAt: answer.record.receivedAt, receivedBlock: blockText(answer.record.receivedBlock) });
       this.#settle(s, state);
-      if (state === 'live' && (this.#blockAfterAnswers === null || block > this.#blockAfterAnswers)) this.#blockAfterAnswers = block;
+      if (state === 'live' && answer.kind === 'admitted' && (this.#blockAfterAnswers === null || block > this.#blockAfterAnswers)) this.#blockAfterAnswers = block;
       return state === 'live';
     }
     if (answer.kind === 'refused' || answer.kind === 'held' || answer.kind === 'notSent') {

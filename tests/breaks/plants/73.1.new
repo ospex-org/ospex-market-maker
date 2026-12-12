@@ -1,0 +1,1 @@
+final.has(lower(s.handOffTx)) && s.handOffTx === null) this.#set(s.orderHash, { handOffFinal: true });

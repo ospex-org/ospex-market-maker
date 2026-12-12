@@ -1,0 +1,1 @@
+  return Math.floor((AMERICAN_BASE * ODDS_SCALE) / win);

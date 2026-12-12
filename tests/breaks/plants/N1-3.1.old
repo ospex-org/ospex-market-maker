@@ -1,0 +1,1 @@
+  return book.risk[0] + book.risk[1] >= lineThreshold;

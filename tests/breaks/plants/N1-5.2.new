@@ -1,0 +1,1 @@
+        cut: { ...r.cut, lines: DETECTING.get(this.#memory) ?? r.cut.lines },

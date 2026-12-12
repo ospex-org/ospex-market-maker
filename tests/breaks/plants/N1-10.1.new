@@ -1,0 +1,2 @@
+      unlinkSync(join(folder, `${key}.${top}`));
+      next = top;

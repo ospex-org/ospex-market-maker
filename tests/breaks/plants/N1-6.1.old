@@ -1,0 +1,1 @@
+  return seen.map((s) => (s.fill.blockNumber > commonCut && !holds(s.fill.blockNumber, s.fill.blockHash) ? { ...s, canonical: false } : s));

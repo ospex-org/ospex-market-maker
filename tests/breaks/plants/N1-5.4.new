@@ -1,0 +1,3 @@
+    const waitFor = this.#replacedAnswered ? block : null;
+    if (waitFor !== null) DETECTING.set(this.#memory, r.cut.lines);
+    else DETECTING.delete(this.#memory);

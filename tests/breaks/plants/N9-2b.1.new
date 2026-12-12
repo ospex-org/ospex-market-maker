@@ -1,0 +1,3 @@
+  const takerTick = (2n * scale * whole * fair.d + (fair.d - fair.n) * (whole + margin)) / (2n * (fair.d - fair.n) * (whole + margin));
+  if (takerTick <= scale) return { kind: 'noQuote', side, reason: 'TICK_OUT_OF_RANGE', fair, tick: null };
+  const fromMargin = (2n * scale * takerTick + (takerTick - scale)) / (2n * (takerTick - scale));

@@ -1,0 +1,1 @@
+    return this.#memory.start.inventory === 'done';

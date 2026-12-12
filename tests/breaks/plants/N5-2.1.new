@@ -1,0 +1,1 @@
+    const own = this.res.filter((s) => s.state === 'live' || listed.has(lower(s.orderHash)) || s.orderHash !== '');

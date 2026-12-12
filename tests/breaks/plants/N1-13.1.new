@@ -1,0 +1,2 @@
+  if (joined.kind === 'apart') return { kind: 'joined', H, F, finalTip: F, known: [] };
+  if (joined.kind === 'apart') return { kind: 'incomplete', detail:

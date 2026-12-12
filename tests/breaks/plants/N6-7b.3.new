@@ -1,0 +1,9 @@
+    const cut = { H: r.H, finalTip: r.finalTip, versionAtH: r.cut.versionAtH, versionAtFinalTip: r.cut.versionAtFinalTip };
+    if (!HOLD_STARTS.has(hold.id)) HOLD_STARTS.set(hold.id, r.H.timestamp);
+    const timedEnd = expiryAt(settings.life, HOLD_STARTS.get(hold.id) ?? r.H.timestamp, 2n ** 62n, 2n ** 62n);
+    if (timedEnd !== null && r.H.timestamp >= timedEnd) {
+      this.state = { ...this.state, hold: null };
+      this.#save();
+      writer.write('resumed', { holdId: hold.id, txHash: null, block: null });
+      return;
+    }

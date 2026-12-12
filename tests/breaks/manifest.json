@@ -1,0 +1,1923 @@
+{
+ "excluded": [
+  {
+   "id": "N7-3",
+   "why": "Its unit case could not decide the fault, since that case's fixture holds no open quote. N7-3r plants the same fault against the rig case of 13 games, which decides it."
+  },
+  {
+   "id": "N6-7",
+   "why": "Its plant was inert: each pass made its timed start anew, so its timed end could never fall. N6-7b plants the timed end from the hold's first judged block."
+  }
+ ],
+ "rows": [
+  {
+   "id": "N1-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "5d1535b8d0b2588ea899ee84fc952ac978580b369bce6dcc3729a1cc5f5bf70d",
+     "afterSha256": "076c8d29b1554e186a64a1202b68c8d9fc04b731ea4e9c2c0e801db93495a059"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/ledger.ts:239",
+    "TS6133 src/policy/ledger.ts:239"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/room.rig.ts",
+     "test": "the room it signs > eleven cents take the Bucks side whole: no Bucks quote after a kill and start; none either with the records gone, once the hand step has ended the hold",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/room.rig.ts:107"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/size.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "da621eb5a426b2f156ea2548376a3ceb35b08c079b363ed99c4cde85bc97e5ba",
+     "afterSha256": "60b069d0658a3d427131e4ba2a49ac2d7b8bd4640141ccb936df8264c9393b38"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N1-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "ed105421f19c47418ddf2004a76d34248841035068a27aff8b01512f633f2b3c",
+     "afterSha256": "c1b53b3cbb190a9041aafe023fe078dd9ebd92237bcfb7174a4df30f77aeed05"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/room.rig.ts",
+     "test": "the room it signs > the line's threshold: once Flow A's filled risk on the line reaches 1,000,000, its quotes leave the book at the next pass and do not return; room signed before it may still fill",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/room.rig.ts:152"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "0f5a65404b1179fd3d75ac4d2427bc0556720c71b49cecc77dc505302aa450e2",
+     "afterSha256": "252fdf81e7973aa103dfeab169ebe2189c780af8b9c7fb7085b64ba4c29766c3"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N1-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
+     "afterSha256": "35258154c4e53ea63a61c51d013b6093f22da48ba0d2a59366a26b543df16927"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "9f6e587e1eeb8ef9a4ec847a6c6ee5b5a17ce707d3c8c0d686018f9ccdd706ae",
+     "afterSha256": "f548b660922d010ee1503de7d1e2f8539e9fdd5dea8d9e65b40ffc1aa87e8ec7"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "07dbba53bd5a861e2671774e03217691ac4e17ea1beb939af3a1de622aed4d48",
+     "afterSha256": "59568c7f4b60802346e4955cefd994ed480e20fd26489ea6cd01d53fe856aa1c"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7eea024d4b71ed5f0a9a8f4f3d5356141cb7cef73b20bbd9790130f34a837381",
+     "afterSha256": "9c8273834f7a3cf025bb5711e95584a11ec32c09adcaa4839b5dd546cd74794a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N1-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/size.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "6154a22384462060d7d679ff224ebeca132f73e076dfda5767c1a3ced9baea2a",
+     "afterSha256": "b812372820b4cd44e13d83c16dfe525a4d18945d40df700a7eca4cc98b2b1045"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/ledger.ts:191",
+    "TS6133 src/policy/ledger.ts:191"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/size.rig.ts",
+     "test": "a reorganised fill, on a rig of its own > a cent of Celtics above F: no Bucks signature on its profit; its block dropped and the same transaction included again, the Bucks quote standing before it filled whole on the new chain: Bucks risk 100,000, the dropped fill marked noncanonical, the transaction counted once; once its new block is final, 9,900 of Bucks",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/size.rig.ts:187"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-7",
+   "config": "rig",
+   "tests": [
+    "tests/rig/size.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "e11721ea0f34e910437052cbe1ea52e1cc0f84104d3bc5019c0ba099c82ecc97",
+     "afterSha256": "71ccf7feb237b4fe3a1f1d2a89f55a1e6be37fd4e4dc195aaf98ae5bb52d0033"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/size.rig.ts",
+     "test": "a reorganised fill, on a rig of its own > a cent of Celtics above F: no Bucks signature on its profit; its block dropped and the same transaction included again, the Bucks quote standing before it filled whole on the new chain: Bucks risk 100,000, the dropped fill marked noncanonical, the transaction counted once; once its new block is final, 9,900 of Bucks",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/size.rig.ts:192"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-8",
+   "config": "rig",
+   "tests": [
+    "tests/rig/size.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "ef12a0b9b7ea67a214b00aa07fcb41c7014ff16f787e67c67d7aadae92ae55a0",
+     "afterSha256": "16874a95599764569ab14fb8bfcfc8363a188d8908ce2ad6f80280a6079ca620"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "2314c7624ecbcec6328cb6b684fb273c1b9924d46df3952a2ebea61dbfbbda2a",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/size.rig.ts",
+     "test": "the header order on a fresh line, on a rig of its own > a pass posts one quote, answered from a courier block five past the maker's header; the node held behind that block while a game with room, money and a new hash becomes tied: the pass incomplete and recorded, nothing signed, every counted quote still counted; once the node reaches the block, the game's two quotes are signed; in each pass every signature before the first post",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/size.rig.ts:324"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-9",
+   "config": "unit",
+   "tests": [
+    "src/loop/start.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/start.ts",
+     "beforeSha256": "26de2061858da4ed7b1a20271de0d3458b3035e0f511813c41ccec22eb13e65e",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS2322 src/loop/start.ts:106",
+    "TS2322 src/loop/start.ts:88",
+    "TS2339 src/loop/start.ts:105",
+    "TS2339 src/loop/start.ts:81",
+    "TS2339 src/loop/start.ts:81",
+    "TS2339 src/loop/start.ts:87"
+   ],
+   "witnesses": [
+    {
+     "file": "src/loop/start.test.ts",
+     "test": "a start > is refused by a live holder of the account lock, naming its pid, host and generation on stdout and to the report command",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/start.test.ts:102"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-10",
+   "config": "unit",
+   "tests": [
+    "src/locks/locks.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/locks/index.ts",
+     "beforeSha256": "8ae980ec2d2d3ecf61aa43c2a2c14e52e18394793d4a0b0e836938622df09000",
+     "afterSha256": "cd0ab0851d281d9252f0fc585050d0fefd8b71cf8d0b47b8cb64ab10fcd23f47"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N1-11",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "6ae9f3a0bb482eda85a7d9afc9391ec441c7b21e7f30f350a616b45f3a28b7e8",
+     "afterSha256": "7d3df29fcbdfb991559b00ae12891b56596f1d19e15329c8766090bece05b243"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N1-12",
+   "config": "unit",
+   "tests": [
+    "src/locks/locks.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/locks/index.ts",
+     "beforeSha256": "f9fc468387d6ac54c0bc550960b1baded0c445feaf2465600338fabc2727d858",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+     "target": "src/locks/index.ts",
+     "beforeSha256": "7fde58c494a4431e75a8921e6ca68f357b5bb7e8552d1809a5c12e843bd18b20",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/locks/index.ts:148"
+   ],
+   "witnesses": [
+    {
+     "file": "src/locks/locks.test.ts",
+     "test": "the dead test and the record, by values > another boot id, its pid live",
+     "error": "AssertionError",
+     "frames": [
+      "src/locks/locks.test.ts:266"
+     ]
+    },
+    {
+     "file": "src/locks/locks.test.ts",
+     "test": "the dead test and the record, by values > its pid live with another token",
+     "error": "AssertionError",
+     "frames": [
+      "src/locks/locks.test.ts:266"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-13",
+   "config": "rig",
+   "tests": [
+    "tests/rig/size.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/reads.ts",
+     "beforeSha256": "894b4ac41aa63fa91e0ba2d58e7306a2daf3b2d677d992dc82309f2628fe79eb",
+     "afterSha256": "e80c82b198dc960e1492ec2950387086032e5edcd6a7d11b76eb32c39163247c"
+    }
+   ],
+   "typecheck": [
+    "TS2339 src/loop/reads.ts:109",
+    "TS2339 src/loop/reads.ts:109",
+    "TS2367 src/loop/reads.ts:109"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N1-14",
+   "config": "unit",
+   "tests": [
+    "src/locks/locks.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/locks/lock-holder.child.ts",
+     "beforeSha256": "3022e1faff2b20b9c6ec9860390c45256f17a0ad28bb16e89b96d8ea419fb3cb",
+     "afterSha256": "88c59358ee5477e6f00c71b9fe8328396dab52a0e5359caa66e0be9b568fba35"
+    },
+    {
+     "target": "src/locks/lock-holder.child.ts",
+     "beforeSha256": "dc6a138d5b9f816baa772dafb8835d1c0ad657d3dc68a8228b6bfe86136065f9",
+     "afterSha256": "da0cbd0e46c0582e59601ca1583505cc490115b840efd6480831b46077f9b0ff"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/locks/locks.test.ts",
+     "test": "the account lock > the clean-release schedule: generation 1 stays after a clean stop, a held start’s link fails, and it names the one holder",
+     "error": "AssertionError",
+     "frames": [
+      "src/locks/locks.test.ts:187"
+     ]
+    },
+    {
+     "file": "src/locks/locks.test.ts",
+     "test": "the state lock > the clean-release schedule: generation 1 stays after a clean stop, a held start’s link fails, and it names the one holder",
+     "error": "AssertionError",
+     "frames": [
+      "src/locks/locks.test.ts:187"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-15",
+   "notRun": "No case holds its fixture yet: the read phase's liveness over a 70,000-row read, through the built program."
+  },
+  {
+   "id": "N2-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "583d4fc78ce5157d2c5e862042db753087cd45c238915648af374db775ba5242",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:725"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N2-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "afea66aec6fa5f7d26600067e809d68e17b581fa8c8e3283c3147e658505976e",
+     "afterSha256": "997732c8af5dafd2afbea41e4a005233619c65ea0b31bad7faebaa004f32f149"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "never two numbers up at once > the stop blocked before the courier: no new post, the old quotes still listed; once a stop has an answer for each hash, the new line",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:126"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N2-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "0dd99bf8d1c5248b34f38d96504d6a10399759e99a8d070a7028a7529f0e2155",
+     "afterSha256": "7cf3e31b9c1012b05501905753c8543b4d3cbf0ee604bedf9d634998bf584972"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:441"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N2-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "9d813f80b33d73c0020f9677148c52589c1e79cc98b1c8c9928077ca9088eca3",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:756"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N2-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "afea66aec6fa5f7d26600067e809d68e17b581fa8c8e3283c3147e658505976e",
+     "afterSha256": "8995fee167956613920da47ede8e2ccc94c6ef09597f8e1790a265ff9bbf8942"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "never two numbers up at once > the stop blocked and a made-up 200 whose results each carry one key more: no new post until a later stop has a known answer, and the book never lists both lines",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:145"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/tie.ts",
+     "beforeSha256": "3bcc829db13b23f8bd585b4a8ecaf171ebcb13e1d5ed7965c0c485b39e061c68",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > a stranger's game with home and away swapped: no quote, no post, one record with both sides' names as read",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:178"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "99f1b4cdf55f7fc10bf72e7d9f9ab94dd4555754de8ae2296ac64c125da709cc",
+     "afterSha256": "fdd6dcdce0069658b673956cb1a1bd0ef2f60df7fd1197f3977577e89651d189"
+    },
+    {
+     "target": "src/loop/reads.ts",
+     "beforeSha256": "06ed728b6e9c49332f73262d6f800c8b5ed6d92a8d35c9d0ac912711bb963d22",
+     "afterSha256": "0900bf8f3d15ef1d996b28ee9f9fc355589a457f8a09f11b2fe9374791389b61"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:538",
+    "TS6133 src/loop/pass.ts:539"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > two exact copies for one row: the lower id gets its six quotes; the other none, and a record",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:206"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/tie.ts",
+     "beforeSha256": "ddc4dd96c5999f917c0a15da537e4190375befc2d16ebb0bb952d6210154318a",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/tie.ts:145"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > the start band alone: the date and hints the row's, the row's time two hours after the written start: no quote while out of the band, and a record",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:215"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/tie.ts",
+     "beforeSha256": "a6229bfda59d8a64b590cb032a7b73b3031733756f33dd389e09dc838502dd25",
+     "afterSha256": "3dd82b9b66edcd044451c6904a22e4944dd48ceac8e18d71fddd2f1c39f2c837"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/tie.ts:1",
+    "TS6133 src/policy/tie.ts:88",
+    "TS6133 src/policy/tie.ts:88"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:348"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/markets.ts",
+     "beforeSha256": "a60f7bd9a956716fd412140868a5d71441856cda4eb6fc3210e732d9ebce0e39",
+     "afterSha256": "cea617518a98a07bd2bcee786ca55ccdc3d0137b4842f71e43ccf10e1f77e213"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > a feed that never had a spread: no spread quote; the moneyline and the total quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:223"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/tie.ts",
+     "beforeSha256": "2e6c719b93ea17964694323172723a76470cd53e2adc7b8297998dcf385da500",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > near-copies with lower ids, one dated a minute off the row and one with an extra hint: neither quoted, each recorded; the creator's game quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:192"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-7",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/decide.ts",
+     "beforeSha256": "ebd147460f0da4546d9f72c791f304a9f05b5b116eb6af11f40a8aafbae988fa",
+     "afterSha256": "d0d37ea3d17bbc8e7422b8a66978d47b14f704687371943627ffbe9a4e1466bc"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > the earliest start: H 7:25, the written start 8:00, the row’s second time 7:30: the re-sign expires at 7:30, and nothing is signed at or after 7:30",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:284"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-8",
+   "config": "rig",
+   "tests": [
+    "tests/rig/tie.rig.ts",
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "af6cd0e2d84d041ea3703ed82154e0b19070b0be1562d89d3f7e66be2843b1e3",
+     "afterSha256": "a64cd8cde46182107070f848e17eeaebe5a3b1546ec0175a1937b48cb62f4be3"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/tie.rig.ts",
+     "test": "the games it quotes > one side's price null, or between −100 and +100: that market not quoted and recorded raw; the game's other markets quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/tie.rig.ts:231"
+     ]
+    },
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > a price between −100 and +100, and one not a whole number: neither market quoted, each recorded once as served; the total is quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:127"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N4-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/money.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/money.ts",
+     "beforeSha256": "310c7b4e2122547d93c25cba9e1ec893e95a9b9c5b49fe9eaec3c33da05135e2",
+     "afterSha256": "2cfd084ec9c44ca9337a0ecbfd9e1fda973539c08545452a39793ef1181d6382"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N4-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/money.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/money.ts",
+     "beforeSha256": "9e0f92cff4400e7ac2714530b94a35453fe84779b9fccd020698ecfb2f5b3c90",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/money.rig.ts",
+     "test": "the balance and the approval > the approval under the balance: the approval decides, every counted quote in full",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/money.rig.ts:199"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N4-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/money.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "32a1abb234ae1dbb7b50ff09b0bd3a45eb46696c996c13cc8d0bce9181b12bee",
+     "afterSha256": "2c153142328626b6ea99dcb842f2d9ed439224f9122314b27e429cdc87084677"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:9"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/money.rig.ts",
+     "test": "the balance and the approval > the wallet holding exactly the netted need and the reserve: every quote posted; one unit less: the second line is not signed, and the balance hold is recorded",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/money.rig.ts:127"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N4-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/money.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/money.ts",
+     "beforeSha256": "d5ec8180486a8034eef5269157c11c16872f0221a0862943e7da900007680a65",
+     "afterSha256": "842790e29eab3a84236df9b8c44bdfe35ea1fdcacd5d3676f102ab702780904a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/money.rig.ts",
+     "test": "the balance and the approval > the netted rule: a dime of Bucks filled at 204 (risk 100,000, profit 104,000, 100,000 held), the wallet at 0, reserve 0: the Celtics quote of 100,000 is still signed",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/money.rig.ts:190"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N4-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/money.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/money.ts",
+     "beforeSha256": "daa1fe1e5f6387e6d3e1f92a6f73b4322e15bc107c48150a8c155fa2b49df027",
+     "afterSha256": "07270b7604538528af134ca634b8510815a911f194dc182f716cf0c39c57ac96"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/money.rig.ts",
+     "test": "the balance and the approval > the approval in full at 157/290: a dime of Bucks filled at 157 (risk 100,000, profit 57,000), approval 0: the Celtics quote at 290 is not signed; signed once the approval covers 100,000",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/money.rig.ts:215"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "71",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "efd8fa8ba55f651820e21d4e684fe6d2ff2b84dc7976e3ff8c382e3502234090",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a cancel, a frozen header and the life’s modes, on a rig of their own: the first two cases spend the courier’s budget for this address > cancelAll from Flow A's key: every old quote skipped as cancelled; no signature until the new version is final; then quotes at it, and a new one fills",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:197"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "72",
+   "config": "unit",
+   "tests": [
+    "src/policy/ledger.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/ledger.ts",
+     "beforeSha256": "07804c72817d2a317246b11d6e12d2cfcccdbcca434452b66bca2cb9ee31dcd9",
+     "afterSha256": "c19e3e6ab4ffdb40fdb60c185cadfd366dde64d78accf9da69b61b0198007647"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/policy/ledger.test.ts",
+     "test": "reservations: counted until released, each once by its hash > any state is released once the version at the final tip is above the signed one; at it, or below it on a final tip read lower, not",
+     "error": "AssertionError",
+     "frames": [
+      "src/policy/ledger.test.ts:211"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "73",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts",
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "c4084a87b7af2cd365c139f5771aad68a7eb4e94361288349fca1d128bd07320",
+     "afterSha256": "5822ea939ddab3d90b83b6bbdb9a07b72795ca712dc5e2068e38ce2626727f22"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/cap.rig.ts",
+     "test": "the frozen budget on a same-market post, on a rig of its own: room that a fill on the other side frees is never added > control, an unresolved hand-off kept across a moved key: a cent's Cross mined and not final when the number moves again, B's stop answered with its hand-off; nothing at the new line while the Cross's block is above F, then B's 80,800 once it is final, while A gets nothing",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cap.rig.ts:294"
+     ]
+    },
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a hand-off kept across a kill, on a rig of its own > a cent's Cross mined and not final when the prices move, B's stop answered with its hand-off, then the maker killed: the restart keeps B handed off with that transaction and stops it no more; B still counted on its line, so nothing on B while the Cross's block is above F, as A is replaced; B replaced, less the cent, and its reservation dropped, at the pass that shows the Cross final",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:1053"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N5-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/stop.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "5de00b366b7c4c34cb08052f668dd90128051dfe67b55f2ec84a3c44fa5f4f6a",
+     "afterSha256": "9517c76d045a447c1d28db42ac018b8b994f326ff0dc4aeab456ca9e3540f6fb"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N5-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/stop.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "05c1ad2a66a131cbcbade98e8c3fedb914363259b2bc38f6a708580cb9d691c7",
+     "afterSha256": "173dda135b35b4ccad6fc8a72718e67cdbaaea3bf16d8e209a8a41419954c464"
+    }
+   ],
+   "typecheck": [
+    "TS2367 src/loop/pass.ts:486"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N6-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "62c5627ea3bb267979a6c6535604dd59f874029ac2f1acb256c9dae3afbb01f6",
+     "afterSha256": "1b836b44288156d73ed1dfaf2faa5e7522aaafbec8f78f6f77a809f30f6f2197"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N6-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "b1c4dad28b40c729cda9a8d67cfcbb06d294ed6aec10fc059c8fbfb74df2f830",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:484"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a restart never leaves an old quote fillable for long > more than 100 hashes, a game untied after the crash, the records deleted: the old quotes found on the pages and stopped in two messages; held and reported; no time ends the hold; the hand step, once final, resumes it at the new version",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:135"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "32793a3a19aea95da711f23f4584f8423387283642579e2f2e6d5a7dbc02e852",
+     "afterSha256": "2446c24b136cefdc7e473e696fb461b6e6ff5cb25e071316698266f4cf2fbca4"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a cancel, a frozen header and the life’s modes, on a rig of their own: the first two cases spend the courier’s budget for this address > cancelAll from Flow A's key: every old quote skipped as cancelled; no signature until the new version is final; then quotes at it, and a new one fills",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:180"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "d5fb2615d96ecb67ea7f00abadd81f2d6151fa5deeda73b75e5937bcfaaa6b63",
+     "afterSha256": "deaf783c88f8db369662b736c7e19d9ad84a9c9dffb16dd30303e27712da8cc5"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N6-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "422ebcdbe0dcd0e44c96bd5346d9d82dbf139d019468345415567bb5352a42aa",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a cancel, a frozen header and the life’s modes, on a rig of their own: the first two cases spend the courier’s budget for this address > a restart on a frozen header: no hash the old maker signed is posted again; the replacement waits for a new second, then goes up at once",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:218"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts",
+    "tests/rig/start.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/start.ts",
+     "beforeSha256": "aac456869ae0bbe9734195dcb90a912e0f6c1a9684527816d82e5b6fefa9ae0f",
+     "afterSha256": "c1a99d11e59570087dad477168eaf89fc635f9f85d112a485dea6f3f97430b11"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/start.rig.ts",
+     "test": "the first start > holds, signs nothing, and reports the hold with its id and the hand step; once the hand step is final, resumes once, naming its hash, and quotes",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/start.rig.ts:31"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-8",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hold/release.ts",
+     "beforeSha256": "e70e2ee3cd80170e0e4243f85670aaf4bf059c91427e130f9d3985e18b28fc54",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+     "target": "src/hold/release.ts",
+     "beforeSha256": "426606635a9697ad046ab228fdde17902e97555e4bc04ff0e9081cc2f8468093",
+     "afterSha256": "188a9e423908f710dc976b9a1c48d944d8130a4ed4e3033bfd2842c8ac52646f"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/hold/release.ts:43"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N6-9",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hold/release.ts",
+     "beforeSha256": "05e6bf1d004a95da1cd6711ab27a405312e730292d5044d58899ac9e0153d741",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/hold/release.ts:62"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N6-10",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "840e579355c5c410e9c0cc96ccccddf01256ffe3f567bee70a5a1917c5976ad4",
+     "afterSha256": "9eedc9924ac7c17d93c05ae607502229761ad6f5a67d2d784d5829a8dba6522a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N6-11",
+   "config": "unit",
+   "tests": [
+    "src/hand/cancel-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/cancel-held.ts",
+     "beforeSha256": "72d54cfe0ef284bedaaecb68f2a360c9142191f52d8e37ac62eda61478f16713",
+     "afterSha256": "b31f35b26b2ae5a3ad66b0ade97e1e604d84ba297ff8fcb38ff5b142b1f463ae"
+    }
+   ],
+   "typecheck": [
+    "TS2339 src/hand/cancel-held.ts:104",
+    "TS2339 src/hand/cancel-held.ts:104",
+    "TS2339 src/hand/cancel-held.ts:104",
+    "TS2367 src/hand/cancel-held.ts:104"
+   ],
+   "witnesses": [
+    {
+     "file": "src/hand/cancel-held.test.ts",
+     "test": "the hand step: the record comes before the broadcast > a record that fails: nothing sent, and the next run finds the claim and sends nothing either",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/cancel-held.test.ts:190"
+     ]
+    }
+   ],
+   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+  },
+  {
+   "id": "N6-12",
+   "config": "unit",
+   "tests": [
+    "src/hand/cancel-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/cancel-held.ts",
+     "beforeSha256": "c9738fee758cf2e156701637c93b7469a712d786acbec5bd52f1a1ab80d1fcde",
+     "afterSha256": "be1f73a7e4cc482f9fe4b1c2b4c887a24e6ba80aa63e002aca3279aea2bcb682"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/hand/cancel-held.test.ts",
+     "test": "the hand step: a broadcast held or dropped > an answer unknown: the same recorded operation stays, byte for byte, and another run sends nothing while it is not found",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/cancel-held.test.ts:212"
+     ]
+    },
+    {
+     "file": "src/hand/cancel-held.test.ts",
+     "test": "the hand step: a broadcast held or dropped > an answer refused: the same recorded operation stays, byte for byte, and another run sends nothing while it is not found",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/cancel-held.test.ts:212"
+     ]
+    }
+   ],
+   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+  },
+  {
+   "id": "N6-13",
+   "config": "unit",
+   "tests": [
+    "src/hand/cancel-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/cancel-held.ts",
+     "beforeSha256": "29f4edbf489887c0a792e4f694f10281614e2f10b827a6c40e3cd0bfd45b240c",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/hand/cancel-held.test.ts",
+     "test": "the hand step: one writer of the operation > two runs at once, both past their look at the journal: one signs and sends, the other finds the claim taken",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/cancel-held.test.ts:286"
+     ]
+    }
+   ],
+   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+  },
+  {
+   "id": "N6-14",
+   "notRun": "Redundant by design: the operation lives in the hold's own journal, which the maker's whole-state write does not hold, so no single fault reaches it."
+  },
+  {
+   "id": "N6-15",
+   "config": "unit",
+   "tests": [
+    "src/hand/cancel-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/cancel-held.ts",
+     "beforeSha256": "93ebf06e249b988fca098ee2f6adb6c8bf4b6cdcfe47628dc013dd2f3dd20d51",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/hand/cancel-held.ts:96"
+   ],
+   "witnesses": [
+    {
+     "file": "src/hand/cancel-held.test.ts",
+     "test": "the hand step: one writer of the operation > the hold replaced after the claim: refused under the claim, nothing signed, nothing sent",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/cancel-held.test.ts:314"
+     ]
+    }
+   ],
+   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+  },
+  {
+   "id": "N7-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "0f340ef613fff8a5840c8d84629922d6111ea73076191da3f898731cc21af5a3",
+     "afterSha256": "dadaa7d2f81bcd8f1c3192985657a1f374b18967665b4c0ada760822914621ab"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N7-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/cap.ts",
+     "beforeSha256": "a723519ef2658e824353005b62394a099b1c87dead5a49034feca2f0d7245d59",
+     "afterSha256": "6d1b6f831b5d7071ed59210967026f7605a1274abe6be2fbaaf28b65a5be88a8"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/cap.ts:134"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N7-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7af29a45270a180d6d33f93fc422885c6be03ed8ff0265bd91ad7feda84d3b4b",
+     "afterSha256": "4deff892edc2e7c2d6cdb188f3fd82e8a2876e611acf5a6cdbcff449dfbd088c"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/cap.rig.ts",
+     "test": "the cap > fills bring the matched total past the cap: held once, with the message word for word from the trip’s own numbers; a standing quote still fills after the trip",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cap.rig.ts:37",
+      "tests/rig/cap.rig.ts:66"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N7-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/cap.ts",
+     "beforeSha256": "a723519ef2658e824353005b62394a099b1c87dead5a49034feca2f0d7245d59",
+     "afterSha256": "ddb57d3dcdc661af68042b5389fadc756faf05b4a5db6e620baac52c5d0b44b7"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/cap.ts:138"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N7-6",
+   "config": "unit",
+   "tests": [
+    "src/policy/cap.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/cap.ts",
+     "beforeSha256": "8505cbe59df6282a7617128413c50813fb5ffdf03398d6bd2e541577bf034c1c",
+     "afterSha256": "fa974e6e641ecaa37d20ce5e0725a37d6cb3a8fb3b572b5ea093a8b393ec697f"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/policy/cap.test.ts",
+     "test": "the cap’s message, with the residual read at the trip > the same book with an unresolved 0.10 hand-off on an old line: a residual of 7.90, in the message",
+     "error": "AssertionError",
+     "frames": [
+      "src/policy/cap.test.ts:258"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N7-7",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "a5c1787461ea53ef41a898db07c26d1e0b5e87672202f948b0c7ecbc15608ba8",
+     "afterSha256": "efb92e66395b169051cd68a3020fd1fbeae0b5323950a61c616193863a96d199"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N8-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "b344fd9e2822470e313d168e7fe06d4b5764e5a20d68a82e097efdf2a63837a9",
+     "afterSha256": "0378d08f4e213d45d75916047e94769014dd24a5922a8d6739828c48e9103b7a"
+    }
+   ],
+   "typecheck": [
+    "TS2345 src/loop/pass.ts:349"
+   ],
+   "witnesses": [],
+   "specError": {
+    "hook": {
+     "file": "tests/rig/fills.rig.ts",
+     "error": "Error",
+     "frames": [
+      "src/records/index.ts:102",
+      "src/loop/pass.ts:349",
+      "src/loop/pass.ts:218",
+      "src/cli/v3/run.ts:112",
+      "tests/rig/maker.ts:449",
+      "tests/rig/fills.rig.ts:36"
+     ]
+    }
+   }
+  },
+  {
+   "id": "N8-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/state/v3/index.ts",
+     "beforeSha256": "1eda86219b3dbd0c1c256ee4d1d80e7c0b42f69c0a1a5bf2db1fc3647660d591",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > the process stopped after a fill’s line is durable and before its cursor moves: after the restart the same fill is read again, and the table holds it once",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/fills.rig.ts:170"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N8-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/state/v3/index.ts",
+     "beforeSha256": "94212d06ade43965614eeaf4d0cf5856b03b2bdeffd4dc07ff390ebcb59aa27f",
+     "afterSha256": "3bbe4621d6d1ffc0d114763b1d9ef93b223840f2d81a13120d822d64d7dc5ce0"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  },
+  {
+   "id": "N8-4",
+   "notRun": "No fault site: a fill's line carries no fair chance, so the fair at signing cannot be labelled as the fair at the fill."
+  },
+  {
+   "id": "N8-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7b168ad1c695dca35f6add6420502e32951d5dac63047a0bdce962657122428e",
+     "afterSha256": "83603285c1f237f4721f345404fb95229ba9b7e58abadd864c5e1bad29246666"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "4664f9b3893cebfaf7f6db327998c4fdcb01b07c973a0acff603b04f978ed0e7",
+     "afterSha256": "f4b32eb8abe53d55c38b43d79868fd4677a622c8c89d1e85a212cc5c324a0c21"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/loop/pass.ts:739"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > the first quote’s event holds the order’s ten fields with the nonce as a decimal string, and no signature",
+     "error": "Error",
+     "frames": [
+      "src/records/wire.ts:69",
+      "src/records/wire.ts:77",
+      "src/telemetry/index.ts:264",
+      "src/loop/pass.ts:813",
+      "src/loop/pass.ts:377",
+      "src/cli/v3/run.ts:112",
+      "tests/rig/fills.rig.ts:96"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N8-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "c1f2ab3166845e43d47588b3df78e362611d59cb2bc629c4c74b970549a64782",
+     "afterSha256": "858cd6f390111be88672ccfcdb3c94556e128a6f2666df334613dd27c7c78471"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > fills over a day, one in the first block after a pass’s header and one after the feed moved, read back as the month’s table: one row per fill of the chain’s census, its quote’s hash, signed tick, block and stakes, and after the game its outcome and settlement",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/fills.rig.ts:140"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-1",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "067a58d81c3854a888ddd5d6e91dc25bc7cd67bba4972eb7cec734356dd85224",
+     "afterSha256": "01f74a95642b62b238e9ee25a1192c3b47f446c18b390518aa5ff98a6e5f85fb"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    },
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > −500/+380: 126 and 543, \"4.84\" and \"1.22\"; a pick’em spread: line 0 on the spread contract; no total served, no total quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:89"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-2",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "e554ddd561999bcc7e47fd90b6c2f16ebbfa0d7d10778e30b5e64994d375399b",
+     "afterSha256": "4fb8fb065eb5b0f9da8545fd69277f14a35b7dd373f63fdcf529ed1adb1ddb44"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [],
+   "specError": {
+    "first": {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    }
+   }
+  },
+  {
+   "id": "N9-3",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "1151e84b3589f5d7ad494fdc34fc1ed5fa1aed71b22e669999b3f0c207d75ce7",
+     "afterSha256": "95cb402b9640dadc44000847480c0be95d3d462c15b17a6421d6cd00dd3cfddc"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-4",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "e554ddd561999bcc7e47fd90b6c2f16ebbfa0d7d10778e30b5e64994d375399b",
+     "afterSha256": "d6e218478505741212e8385ad4de3df2cea84dd48de79b255b2cbbb5e905b7cb"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-5",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "834bf2ed60a8d4f038c37509f8d84db04590c92c0b9fb916310b5097ccf7c89f",
+     "afterSha256": "0d387b6fe3bd8992ea20253b70a22d8b48678c4b8b119d5e08524fa47102b7c3"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "8554db855546152c59cc2bc93d8110253358faf3bf2675042793e633a86e49ea",
+     "afterSha256": "0ba60783c143134fa797dd98bd2e916b5d4352872c6651ad067434f09a859e7c"
+    },
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "47c33e150abcbac85044d0bae0c5ba96cc3de4fcc1e8309c6c052fb2f2b81fb5",
+     "afterSha256": "abfa59370983ca52fbab3823eb970ba6f336b6cdb702d15fb183e6cdcb5e4661"
+    }
+   ],
+   "typecheck": [
+    "TS6133 src/policy/price.ts:90"
+   ],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > −500/+380: 126 and 543, \"4.84\" and \"1.22\"; a pick’em spread: line 0 on the spread contract; no total served, no total quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:89"
+     ]
+    },
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > −1800/+1000: 110 and 1442, \"11.00\" and \"1.07\"",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:103"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-7",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "890d8f90e919948be255084477e876484c9d6c697f3e1253bfaa0dea837d2464",
+     "afterSha256": "8c04c8ce2a28830bdb0747308559519aab7adb8deeebbb263bb222c1b90ec486"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > −500/+380: 126 and 543, \"4.84\" and \"1.22\"; a pick’em spread: line 0 on the spread contract; no total served, no total quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:98"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-4u",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "e554ddd561999bcc7e47fd90b6c2f16ebbfa0d7d10778e30b5e64994d375399b",
+     "afterSha256": "ec7b5334ecd9cd694f2f88859d2696ba69c58499220e9953010a19211348d41e"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N5-2b",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "05c1ad2a66a131cbcbade98e8c3fedb914363259b2bc38f6a708580cb9d691c7",
+     "afterSha256": "173dda135b35b4ccad6fc8a72718e67cdbaaea3bf16d8e209a8a41419954c464"
+    }
+   ],
+   "typecheck": [
+    "TS2367 src/loop/pass.ts:486"
+   ],
+   "witnesses": []
+  },
+  {
+   "id": "N8-1b",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "b344fd9e2822470e313d168e7fe06d4b5764e5a20d68a82e097efdf2a63837a9",
+     "afterSha256": "62e1448484e5ecbe5956d8e43b69f46d0a30896fc0bbe590d6381eeeffef4497"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > an hour of passes with no game and no feed change: no new line, the loop’s passes included",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/fills.rig.ts:91"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-7b",
+   "config": "rig",
+   "tests": [
+    "tests/rig/restart.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "5c19c07f2fbbda334ba3d506ef38066ce6cd8ecf16809fd325c5e60a41c800b8",
+     "afterSha256": "d2b04fd578c1ece52adf8b44079013e490fd9575b9ba76bb1a934b3b30b39171"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
+     "afterSha256": "fd43aa90ac83e7d738a7fef0b6822be86e0650c6c7b89163ee1d240c64dc7400"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "b64f7829717d303b2da146a3d1c0a4f36f138cab8bd7e80134e34213dd77e57e",
+     "afterSha256": "e5d91feca30409e23eb171afa41026e1b1d5808e8d8d6087a54078a71e331e0f"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "the hold's negative phases, on a rig of its own: no life and no node behind ends it > a changed life, start-only to the default: the chain passes the restart's own ten minutes; still held, nothing signed, and q1 still fills; the hand step, final, ends it",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:481"
+     ]
+    },
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "the hold's negative phases, on a rig of its own: no life and no node behind ends it > a changed life, ten minutes to five: the chain passes the restart's own five minutes while q1's ten are live; still held, nothing signed, and q1 still fills; the hand step, final, ends it",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:496"
+     ]
+    },
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "the hold's negative phases, on a rig of its own: no life and no node behind ends it > a lost node ahead: q1 signed from a header the restart's node has not reached; the chain passes the restart's own start plus ten minutes while q1 is live; still held, nothing signed, and q1 still fills; the hand step, final, ends it",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:522"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N7-3r",
+   "config": "rig",
+   "tests": [
+    "tests/rig/cap.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/cap.ts",
+     "beforeSha256": "ac237dc3fc5ef1ca77557477e743f1790df3332b13a2dcb093c1b9b92b0f303e",
+     "afterSha256": "b041541b11761e66d87b9463cbb266b9544908bc466b0053caa9fd68c605c04c"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/cap.rig.ts",
+     "test": "open quotes are not matched stakes, on a rig of its own: a cap of 3 USDC under 13 games of quotes, no fill > 78 quotes stand, 7.80 gross and 3.90 netted, with nothing filled: the cap does not trip on quoting alone, through two passes with a block mined before each",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cap.rig.ts:338"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N9-2b",
+   "config": "rig",
+   "tests": [
+    "tests/rig/price.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/policy/price.ts",
+     "beforeSha256": "e554ddd561999bcc7e47fd90b6c2f16ebbfa0d7d10778e30b5e64994d375399b",
+     "afterSha256": "0f84148eea098cc08736465e17900713b1923f4802eece7b8a1d9be79dd53643"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:64"
+     ]
+    },
+    {
+     "file": "tests/rig/price.rig.ts",
+     "test": "the price on the book > −500/+380: 126 and 543, \"4.84\" and \"1.22\"; a pick’em spread: line 0 on the spread contract; no total served, no total quoted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/price.rig.ts:89"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N1-5b",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
+     "afterSha256": "35258154c4e53ea63a61c51d013b6093f22da48ba0d2a59366a26b543df16927"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "9f6e587e1eeb8ef9a4ec847a6c6ee5b5a17ce707d3c8c0d686018f9ccdd706ae",
+     "afterSha256": "9c7006a422bba2f36fe485a40282d174724a2b37d28be351da2c6417218fcadb"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "07dbba53bd5a861e2671774e03217691ac4e17ea1beb939af3a1de622aed4d48",
+     "afterSha256": "59568c7f4b60802346e4955cefd994ed480e20fd26489ea6cd01d53fe856aa1c"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7eea024d4b71ed5f0a9a8f4f3d5356141cb7cef73b20bbd9790130f34a837381",
+     "afterSha256": "9c8273834f7a3cf025bb5711e95584a11ec32c09adcaa4839b5dd546cd74794a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": []
+  }
+ ]
+}

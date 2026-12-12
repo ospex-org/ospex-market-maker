@@ -1,0 +1,2 @@
+  for (const [key, gameId] of chosen) {
+    const answer = await feed.gameOdds(key);

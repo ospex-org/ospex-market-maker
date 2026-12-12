@@ -1,0 +1,1 @@
+        writer.write('stopAnswer', { hashes: batch, answer: answer.kind, status: answer.kind === 'notSent' ? null : answer.status, code: answer.kind === 'refused' ? answer.code : null });

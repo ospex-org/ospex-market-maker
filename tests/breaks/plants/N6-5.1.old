@@ -1,0 +1,1 @@
+      if (m.spent.has(lower(hash)) || this.res.some((s) => lower(s.orderHash) === lower(hash))) continue;

@@ -1,0 +1,1 @@
+  return Number.isSafeInteger(value) && Math.abs(value) >= AMERICAN_BASE;

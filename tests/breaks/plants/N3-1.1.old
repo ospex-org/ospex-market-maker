@@ -1,0 +1,1 @@
+  if (identity.home !== answer.home || identity.away !== answer.away) return refused('NAMES_DIFFER');

@@ -1,0 +1,1 @@
+  if (record.startToken !== null && token !== null && token !== record.startToken) return { kind: 'dead', why: 'pidReused' };

@@ -1,0 +1,8 @@
+  for (const fill of read) {
+    const id = fillIdentity(fill);
+    if (deps.logged.has(id)) continue;
+    deps.writer.write('fill', fillEvent(fill));
+    deps.logged.add(id);
+  }
+  const after: MakerState = { ...state, fills: addFills(state.fills, read), cursor: { next, day: utcDay(deps.now()) } };
+  deps.save(after);

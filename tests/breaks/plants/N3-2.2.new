@@ -1,0 +1,2 @@
+  for (const [key, gameId] of tied.map((t) => [t.key, t.gameId] as const)) {
+    const answer = await feed.gameOdds(key);

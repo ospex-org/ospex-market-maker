@@ -1,0 +1,3 @@
+    this.#recordFills(r);
+    this.#deps.writer.write('immediatePass', { header: r.H.number.toString() });
+    this.#settleGames(r);

@@ -1,0 +1,1 @@
+    const cut = { H: r.H, finalTip: r.finalTip, versionAtH: r.cut.versionAtH, versionAtFinalTip: r.cut.versionAtFinalTip };

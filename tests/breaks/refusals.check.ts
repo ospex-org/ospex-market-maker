@@ -1,0 +1,315 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
+import type { Identity, Manifest, Receipt, RowResult, Totals } from './manifest.js';
+import { CLASSES, equalsBaseline, FAULT, framesOf, greenFaults, observePlanted, reportOf, sha256, typecheckErrors } from './observe.js';
+import type { CaseSeen, Ending, Expected, Failure, Report, Row } from './observe.js';
+
+const ROOT = '/work/tree';
+const FILE = 'tests/rig/cap.rig.ts';
+const OTHER = 'tests/rig/two.rig.ts';
+const CASE = 'the cap > a standing quote still fills after the trip';
+const NEXT = 'the cap > a later case';
+const ASSERTION = 'AssertionError';
+const AT = `${FILE}:37`;
+const CALLED = `${FILE}:66`;
+const GREEN: Ending = { exit: 0, signal: null, cutoff: false, spawnError: null };
+const RED: Ending = { exit: 1, signal: null, cutoff: false, spawnError: null };
+const WITNESS: Failure = { file: FILE, test: CASE, error: ASSERTION, frames: [AT, CALLED] };
+const PAPERS = 'tests/breaks';
+
+function passed(name: string): CaseSeen {
+  return { name, mode: 'run', state: 'passed', errors: [] };
+}
+
+function failed(name: string, error = ASSERTION, frames = [AT, CALLED], message = 'expected 1 to be 2'): CaseSeen {
+  return { name, mode: 'run', state: 'failed', errors: [{ name: error, message, frames }] };
+}
+
+function report(cases: CaseSeen[], file = FILE): Report {
+  return { reason: cases.some((item) => item.state === 'failed') ? 'failed' : 'passed', unhandled: [], modules: [{ file, errors: [], cases }] };
+}
+
+function row(change: Partial<Row> = {}): Row {
+  return { id: 'R1', config: 'rig', tests: [FILE], sites: [], typecheck: [], witnesses: [WITNESS], specError: null, ...change };
+}
+
+const OWN = [`${FILE} > ${CASE}`, `${FILE} > ${NEXT}`].sort();
+const GREEN_REPORT = report([passed(CASE), passed(NEXT)]);
+const RED_REPORT = report([failed(CASE), passed(NEXT)]);
+
+function only(faults: string[], fault: string): void {
+  expect(faults.length).toBeGreaterThan(0);
+  expect(faults.every((item) => item.startsWith(fault))).toBe(true);
+}
+
+describe('frames', () => {
+  it('reads POSIX, Windows and file URL frames under the root, innermost first', () => {
+    const stack = ['AssertionError: x', `    at ${ROOT}/${AT}:9`, `    at fn (${ROOT}/${CALLED}:5)`, `    at file://${ROOT}/src/loop/pass.ts:806:3`].join('\n');
+    expect(framesOf(stack, ROOT)).toEqual([AT, CALLED, 'src/loop/pass.ts:806']);
+    expect(framesOf('    at fn (C:\\work\\tree\\src\\a.ts:3:1)', 'C:\\work\\tree')).toEqual(['src/a.ts:3']);
+    expect(framesOf('    at file:///C:/work/tree/src/a.ts:3:1', 'C:/work/tree')).toEqual(['src/a.ts:3']);
+  });
+
+  it('drops a dependency frame, a frame outside the tree and a line with no frame', () => {
+    const stack = [`    at ${ROOT}/node_modules/@vitest/runner/dist/index.js:1:1`, '    at /elsewhere/courier/tests/support/rig.ts:4:2', '    at new Promise (<anonymous>)', `    at ${ROOT}/${AT}:9`].join('\n');
+    expect(framesOf(stack, ROOT)).toEqual([AT]);
+  });
+});
+
+describe("the reporter's file", () => {
+  const raw = (file: string, state = 'failed'): string =>
+    JSON.stringify({ reason: 'failed', unhandled: [], modules: [{ file: `${ROOT}/${file}`, errors: [], cases: [{ name: CASE, mode: 'run', state, errors: [{ name: ASSERTION, message: 'm', stack: `at ${ROOT}/${AT}:1` }] }] }] });
+
+  it('reads every file, case and error, with frames', () => {
+    expect(reportOf(raw(FILE), ROOT)).toEqual(report([failed(CASE, ASSERTION, [AT], 'm')]));
+  });
+
+  it('refuses a file outside the tree, and a case with no state', () => {
+    expect(() => reportOf(raw('../other/tests/rig/cap.rig.ts'), ROOT)).toThrow(/not a file of the tree/);
+    expect(() => reportOf(raw(FILE, ''), ROOT)).toThrow(/state: not a text/);
+  });
+});
+
+describe('a green phase', () => {
+  it('holds when every case of exactly the row files passed, exit 0, as in the own green', () => {
+    expect(greenFaults('own green', GREEN, GREEN_REPORT, [FILE], null)).toEqual([]);
+    expect(greenFaults('restored green', GREEN, GREEN_REPORT, [FILE], OWN)).toEqual([]);
+  });
+
+  it.each([
+    ['a skipped case', report([{ ...passed(CASE), mode: 'skip', state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.skipped],
+    ['a todo case', report([{ ...passed(CASE), mode: 'todo', state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.todo],
+    ['an only case', report([{ ...passed(CASE), mode: 'only' }, passed(NEXT)]), GREEN, FAULT.only],
+    ['a skipped state', report([{ ...passed(CASE), state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.skipped],
+    ['a pending case', report([{ ...passed(CASE), state: 'pending' }, passed(NEXT)]), GREEN, FAULT.pending],
+    ['a failed hook', { ...GREEN_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], cases: [passed(CASE), passed(NEXT)] }] }, GREEN, FAULT.hook],
+    ['an unhandled error', { ...GREEN_REPORT, unhandled: [{ name: 'Error', message: 'u', frames: [] }] }, GREEN, FAULT.unhandled],
+    ['an interrupted run', { ...GREEN_REPORT, reason: 'interrupted' }, GREEN, FAULT.interrupted],
+    ['a file of the row missing', { ...GREEN_REPORT, modules: [] }, GREEN, FAULT.selection],
+    ['a file not of the row', { ...GREEN_REPORT, modules: [...GREEN_REPORT.modules, { file: OTHER, errors: [], cases: [passed(CASE)] }] }, GREEN, FAULT.selection],
+    ['a failed case', RED_REPORT, RED, FAULT.notPassed],
+    ['exit 1 with every case passed', GREEN_REPORT, RED, FAULT.exit],
+    ['no case', report([]), GREEN, FAULT.noTests],
+    ['a cut-off run', GREEN_REPORT, { ...GREEN, cutoff: true }, FAULT.hung],
+    ['a signal', GREEN_REPORT, { ...GREEN, exit: null, signal: 'SIGKILL' }, FAULT.signal],
+    ['a run that never started', GREEN_REPORT, { ...GREEN, spawnError: 'ENOENT' }, FAULT.spawn],
+  ])('refuses %s', (_, seen, ended, fault) => {
+    only(greenFaults('own green', ended, seen, [FILE], null), fault);
+  });
+
+  it('refuses no report, and a restored green whose cases are not the own green', () => {
+    only(greenFaults('own green', GREEN, null, [FILE], null), FAULT.noReport);
+    only(greenFaults('restored green', GREEN, report([passed(CASE)]), [FILE], OWN), FAULT.cases);
+  });
+});
+
+describe('the planted phase', () => {
+  it('is red when the required witness is found: its case failed first on its assertion, at its frames', () => {
+    expect(observePlanted(row(), RED, RED_REPORT, OWN)).toMatchObject({ rowClass: 'red', faults: [], found: [true] });
+  });
+
+  it('is survived when every case passed, exit 0', () => {
+    expect(observePlanted(row(), GREEN, GREEN_REPORT, OWN)).toMatchObject({ rowClass: 'survived', faults: [] });
+  });
+
+  it.each([
+    ['another assertion in the same case', report([failed(CASE, ASSERTION, [`${FILE}:40`, CALLED]), passed(NEXT)])],
+    ['a throw in the same case', report([failed(CASE, 'Error'), passed(NEXT)])],
+    ["another case of the file failed, the witness's case passed", report([passed(CASE), failed(NEXT)])],
+    ['the right words in the message and the wrong frames', report([failed(CASE, ASSERTION, [CALLED], `AssertionError at ${AT}`), passed(NEXT)])],
+  ])('is red elsewhere, uncredited, for %s', (_, seen) => {
+    expect(observePlanted(row(), RED, seen, OWN)).toMatchObject({ rowClass: 'red-elsewhere', faults: [] });
+  });
+
+  it("is red elsewhere for the witness's title and assertion in another file", () => {
+    const both = row({ tests: [FILE, OTHER] });
+    const seen: Report = { reason: 'failed', unhandled: [], modules: [{ file: FILE, errors: [], cases: [passed(CASE), passed(NEXT)] }, { file: OTHER, errors: [], cases: [failed(CASE)] }] };
+    const own = [...OWN, `${OTHER} > ${CASE}`].sort();
+    expect(observePlanted(both, RED, seen, own)).toMatchObject({ rowClass: 'red-elsewhere', found: [false] });
+  });
+
+  it('is red elsewhere when one of two required witnesses is missing, and red when both are found', () => {
+    const two = row({ witnesses: [WITNESS, { ...WITNESS, test: NEXT }] });
+    expect(observePlanted(two, RED, RED_REPORT, OWN)).toMatchObject({ rowClass: 'red-elsewhere', found: [true, false] });
+    expect(observePlanted(two, RED, report([failed(CASE), failed(NEXT)]), OWN)).toMatchObject({ rowClass: 'red', found: [true, true] });
+  });
+
+  it('refuses a log made to look red: a nonzero exit while every case passed', () => {
+    only(observePlanted(row(), RED, GREEN_REPORT, OWN).faults, FAULT.exit);
+    expect(observePlanted(row(), RED, GREEN_REPORT, OWN).rowClass).toBeNull();
+  });
+
+  it.each([
+    ['exit 0 with a failed case', RED_REPORT, GREEN, FAULT.exit],
+    ['a failed hook it does not declare', { ...RED_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], cases: [failed(CASE), passed(NEXT)] }] }, RED, FAULT.hook],
+    ['a skipped case', report([failed(CASE), { ...passed(NEXT), mode: 'skip', state: 'skipped' }]), RED, FAULT.skipped],
+    ['a cut-off run', RED_REPORT, { ...RED, cutoff: true }, FAULT.hung],
+    ['cases that are not the own green', report([failed(CASE)]), RED, FAULT.cases],
+  ])('is invalid, with no class, for %s', (_, seen, ended, fault) => {
+    const observed = observePlanted(row(), ended, seen, OWN);
+    only(observed.faults, fault);
+    expect(observed.rowClass).toBeNull();
+  });
+
+  it("is a spec error only when its declared diagnostic is exactly what ran, and never credited as red", () => {
+    const hook = { file: FILE, error: 'Error', frames: ['src/records/index.ts:102', AT] };
+    const declared = row({ witnesses: [], specError: { hook } });
+    const skippedAll = (frames: string[]): Report => ({ reason: 'failed', unhandled: [], modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames }], cases: [{ ...passed(CASE), state: 'skipped' }, { ...passed(NEXT), state: 'skipped' }] }] });
+    expect(observePlanted(declared, RED, skippedAll(hook.frames), OWN)).toMatchObject({ rowClass: 'spec-error', faults: [] });
+    const other = observePlanted(declared, RED, skippedAll([AT]), OWN);
+    expect(other.rowClass).toBeNull();
+    expect(other.faults.filter((fault) => fault.startsWith(FAULT.hook))).toHaveLength(1);
+    expect(other.faults.filter((fault) => !fault.startsWith(FAULT.hook) && !fault.startsWith(FAULT.skipped))).toEqual([]);
+    const first = row({ witnesses: [], specError: { first: WITNESS } });
+    expect(observePlanted(first, RED, RED_REPORT, OWN)).toMatchObject({ rowClass: 'spec-error' });
+    expect(observePlanted(first, RED, report([failed(CASE, ASSERTION, [CALLED]), passed(NEXT)]), OWN)).toMatchObject({ rowClass: 'red-elsewhere' });
+  });
+});
+
+describe("the typecheck's result", () => {
+  it('is the error codes and places, sorted, whatever the order and the exit', () => {
+    const output = ["src/b.ts(9,2): error TS6133: 'x' is declared but its value is never read.", 'src/a.ts(3,1): error TS2367: no overlap.', 'Found 2 errors.'].join('\n');
+    expect(typecheckErrors(output)).toEqual(['TS2367 src/a.ts:3', 'TS6133 src/b.ts:9']);
+    expect(typecheckErrors(output.split('\n').reverse().join('\n'))).toEqual(typecheckErrors(output));
+    expect(typecheckErrors('')).toEqual([]);
+  });
+});
+
+describe('the baseline', () => {
+  const expected = (rowClass: Expected['rowClass'], first: Failure | null = null): Expected => ({ id: 'R1', rowClass, first });
+
+  it('is equal when the class is, and for a red elsewhere its first failed case', () => {
+    expect(equalsBaseline('red', null, expected('red'))).toBe(true);
+    expect(equalsBaseline('red-elsewhere', WITNESS, expected('red-elsewhere', WITNESS))).toBe(true);
+  });
+
+  it('differs in either direction, and on another first failure', () => {
+    expect(equalsBaseline('red', null, expected('survived'))).toBe(false);
+    expect(equalsBaseline('survived', null, expected('red'))).toBe(false);
+    expect(equalsBaseline('red-elsewhere', { ...WITNESS, frames: [CALLED] }, expected('red-elsewhere', WITNESS))).toBe(false);
+    expect(equalsBaseline(null, null, expected('red'))).toBe(false);
+    expect(equalsBaseline('red', null, undefined)).toBe(false);
+  });
+});
+
+describe('the plants', () => {
+  const target = 'src/policy/cap.ts';
+  const site = (before: string, after: string): { site: { target: string; beforeSha256: string; afterSha256: string }; before: Buffer; after: Buffer } => ({
+    site: { target, beforeSha256: sha256(before), afterSha256: sha256(after) },
+    before: Buffer.from(before),
+    after: Buffer.from(after),
+  });
+  const committed = new Map([[target, Buffer.from('const a = 1;\nconst b = 2;\n')]]);
+
+  it('applies each site once, in order, to the bytes as they stand', () => {
+    const applied = applyPlants(committed, [site('const a = 1;', 'const a = 3;'), site('a = 3;\nconst b', 'a = 3;\nlet b')]);
+    expect(applied.faults).toEqual([]);
+    expect(applied.planted.get(target)?.toString()).toBe('const a = 3;\nlet b = 2;\n');
+    expect(committed.get(target)?.toString()).toBe('const a = 1;\nconst b = 2;\n');
+  });
+
+  it('refuses before bytes found twice or not at all, changed plant bytes, and an unknown target', () => {
+    only(applyPlants(committed, [site('const', 'let')]).faults, FAULT.notApplied);
+    only(applyPlants(committed, [site('const c', 'let c')]).faults, FAULT.notApplied);
+    only(applyPlants(committed, [{ ...site('const a', 'let a'), after: Buffer.from('var a') }]).faults, FAULT.fixture);
+    only(applyPlants(committed, [{ ...site('const a', 'let a'), site: { ...site('const a', 'let a').site, target: 'src/none.ts' } }]).faults, FAULT.notApplied);
+  });
+
+  it('finds a file not restored byte for byte, and a file in one set alone', () => {
+    expect(differingFiles(committed, new Map(committed))).toEqual([]);
+    expect(differingFiles(committed, new Map([[target, Buffer.from('const a = 1;\r\nconst b = 2;\r\n')]]))).toEqual([target]);
+    expect(differingFiles(committed, new Map([...committed, ['x.ts', Buffer.from('')]]))).toEqual(['x.ts']);
+  });
+});
+
+describe('the committed papers', () => {
+  const read = (name: string): string => readFileSync(`${PAPERS}/${name}`, 'utf8');
+  const manifest = manifestOf(read('manifest.json'));
+  const expected = baselineOf(read('baseline.json'));
+  const parts = partsOf(read('parts.json'));
+
+  it('agree: the census, every row against its selection, the baseline in order, and every executable row in one part', () => {
+    expect(manifestFaults(manifest)).toEqual([]);
+    expect(baselineFaults(expected, manifest)).toEqual([]);
+    expect(partsFaults(parts, manifest)).toEqual([]);
+    expect(manifest.ids).toHaveLength(78);
+    expect(Object.fromEntries(CLASSES.map((name) => [name, expected.filter((item) => item.rowClass === name).length]))).toEqual({ red: 49, 'red-elsewhere': 11, survived: 13, 'spec-error': 2, 'not-run': 3 });
+  });
+
+  it('refuse a renamed, repeated or excluded id, a witness outside its tests, and a part that drops or repeats a row', () => {
+    const [first, second] = manifest.rows;
+    if (first === undefined || second === undefined) throw new Error('the manifest has fewer than two rows');
+    const renamed: Manifest = { ...manifest, ids: manifest.ids.map((id) => (id === first.id ? `${id}x` : id)) };
+    expect(manifestFaults(renamed).some((fault) => fault.includes('frozen census'))).toBe(true);
+    expect(manifestFaults({ ...manifest, ids: [...manifest.ids, first.id] }).some((fault) => fault.startsWith('repeated ids'))).toBe(true);
+    expect(manifestFaults({ ...manifest, excluded: [{ id: first.id, why: 'w' }] }).some((fault) => fault.startsWith('excluded ids'))).toBe(true);
+    expect(manifestFaults({ ...manifest, rows: [{ ...first, witnesses: [{ ...WITNESS, file: 'tests/rig/none.rig.ts' }] }, ...manifest.rows.slice(1)] }).some((fault) => fault.includes('a witness outside'))).toBe(true);
+    expect(partsFaults([...parts, [first.id]], manifest).some((fault) => fault.startsWith('ids in more than one part'))).toBe(true);
+    expect(partsFaults(parts.map((part) => part.filter((id) => id !== second.id)), manifest).some((fault) => fault.startsWith('executable ids in no part'))).toBe(true);
+    expect(baselineFaults(expected.slice(1), manifest).some((fault) => fault.includes('not the manifest'))).toBe(true);
+  });
+});
+
+describe('the collector', () => {
+  const identity: Identity = { commit: 'c', tree: 't', manifest: 'm', baseline: 'b', parts: 'p', runner: 'r', run: '1', attempt: '1' };
+  const rows = [row({ id: 'A' }), row({ id: 'B', witnesses: [] }), row({ id: 'C', witnesses: [] })];
+  const manifest: Manifest = { ids: ['A', 'B', 'C', 'N'], rows, notRun: [{ id: 'N', reason: 'no case' }], excluded: [] };
+  const expected: Expected[] = [
+    { id: 'A', rowClass: 'red', first: null },
+    { id: 'B', rowClass: 'red-elsewhere', first: WITNESS },
+    { id: 'C', rowClass: 'survived', first: null },
+    { id: 'N', rowClass: 'not-run', first: null },
+  ];
+  const parts = [['A', 'B'], ['C']];
+  const result = (id: string, change: Partial<RowResult> = {}): RowResult => ({ id, rowClass: 'survived', first: null, credited: false, faults: [], ...change });
+  const receipts = (): Receipt[] => [
+    { identity, part: 1, rows: [result('A', { rowClass: 'red', credited: true }), result('B', { rowClass: 'red-elsewhere', first: WITNESS })], partFaults: [] },
+    { identity, part: 2, rows: [result('C')], partFaults: [] },
+  ];
+  const verdict = (list: Receipt[], job = 'success'): ReturnType<typeof collect> => collect(list, manifest, expected, parts, identity, job);
+
+  it('holds when every part sent one receipt of this run, and every row holds', () => {
+    const held = verdict(receipts());
+    expect(held.ok).toBe(true);
+    expect(held.totals).toMatchObject({ expected: 4, observed: 3, notRun: 1, credited: 1, missing: [], duplicate: [], extra: [], differing: [] });
+    expect(held.lines).toHaveLength(4);
+  });
+
+  it('reads a receipt back as it was written', () => {
+    const [one] = receipts();
+    expect(receiptOf(JSON.stringify(one), 'receipt-1.json')).toEqual(one);
+  });
+
+  const second = (change: Partial<Receipt>) => (list: Receipt[]): Receipt[] => list.map((item, at) => (at === 1 ? { ...item, ...change } : item));
+  const cases: [string, (list: Receipt[]) => Receipt[], (totals: Totals) => unknown[]][] = [
+    ['a part missing', (list) => list.slice(0, 1), (totals) => totals.parts.missing],
+    ['a part twice', (list) => [...list, ...list.slice(1)], (totals) => totals.parts.duplicate],
+    ['a receipt of another run', second({ identity: { ...identity, run: '2' } }), (totals) => totals.parts.otherIdentity],
+    ['a receipt of another attempt', second({ identity: { ...identity, attempt: '2' } }), (totals) => totals.parts.otherIdentity],
+    ['a receipt of another commit', second({ identity: { ...identity, commit: 'd' } }), (totals) => totals.parts.otherIdentity],
+    ['a part that ran rows not its own', second({ rows: [result('C'), result('A', { rowClass: 'red', credited: true })] }), (totals) => totals.parts.misassigned],
+    ['a part that failed', second({ partFaults: ['the checkout changed'] }), (totals) => totals.parts.failed],
+    ['an invalid row', second({ rows: [result('C', { faults: [`${FAULT.hook}: planted`] })] }), (totals) => totals.invalid],
+    ['a row that differs from its baseline', second({ rows: [result('C', { rowClass: 'red-elsewhere', first: WITNESS })] }), (totals) => totals.differing],
+    ['a row that is not in the manifest', second({ rows: [result('C'), result('Z')] }), (totals) => totals.extra],
+    ['a credit claimed for a red elsewhere', (list) => list.map((item, at) => (at === 0 ? { ...item, rows: [result('A', { rowClass: 'red', credited: true }), result('B', { rowClass: 'red-elsewhere', first: WITNESS, credited: true })] } : item)), (totals) => totals.differing],
+  ];
+
+  it.each(cases)('refuses %s', (_, change, pick) => {
+    const refused = verdict(change(receipts()));
+    expect(refused.ok).toBe(false);
+    expect(pick(refused.totals).length).toBeGreaterThan(0);
+  });
+
+  it('refuses when the parts job did not succeed, though every receipt holds', () => {
+    expect(verdict(receipts(), 'failure').ok).toBe(false);
+    expect(verdict(receipts(), 'cancelled').ok).toBe(false);
+  });
+
+  it("prints a row's line with its expected and observed class, its credit and its equality", () => {
+    expect(rowLine(result('C'), expected[2]).line).toBe('ROW C expected survived observed survived credited no equal');
+    expect(rowLine(result('A', { faults: ['HUNG: planted'] }), expected[0]).holds).toBe(false);
+  });
+});

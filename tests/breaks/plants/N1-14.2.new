@@ -1,0 +1,2 @@
+if (answer.kind === 'held' && orders.keep) waitFor(join(orders.barriers, `${orders.name}.stop`));
+if (answer.kind === 'held' && orders.keep) unlinkSync(join(orders.folder, `${orders.key}.${answer.generation}`));

@@ -171,10 +171,10 @@
    "witnesses": [
     {
      "file": "tests/rig/size.rig.ts",
-     "test": "a reorganised fill, on a rig of its own > a cent of Celtics above F: no Bucks signature on its profit; its block dropped and the same transaction included again, the Bucks quote standing before it filled whole on the new chain: Bucks risk 100,000, the dropped fill marked noncanonical, the transaction counted once; once its new block is final, 9,900 of Bucks",
+     "test": "profit not yet final, on a rig of its own > the Bucks quote filled whole in final blocks and gone from the ledger, then a cent of Celtics above F: no Bucks signature and no Bucks post; its block dropped and the same transaction included again above F: the dropped fill marked noncanonical, still no Bucks signature and no Bucks post; once its new block is final, 9,900 of Bucks",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/size.rig.ts:192"
+      "tests/rig/size.rig.ts:430"
      ]
     }
    ]
@@ -204,7 +204,7 @@
      "test": "the header order on a fresh line, on a rig of its own > a pass posts one quote, answered from a courier block five past the maker's header; the node held behind that block while a game with room, money and a new hash becomes tied: the pass incomplete and recorded, nothing signed, every counted quote still counted; once the node reaches the block, the game's two quotes are signed; in each pass every signature before the first post",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/size.rig.ts:324"
+      "tests/rig/size.rig.ts:331"
      ]
     }
    ]
@@ -262,7 +262,8 @@
    "id": "N1-11",
    "config": "rig",
    "tests": [
-    "tests/rig/room.rig.ts"
+    "tests/rig/room.rig.ts",
+    "tests/rig/stopped.rig.ts"
    ],
    "sites": [
     {
@@ -272,7 +273,18 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/stopped.rig.ts",
+     "test": "a stopped quote is released only on a courier block seen after its stop, on rigs of their own > A: the page read after a stop is dropped, then an older order posted again is answered on record at a block behind the header and the courier: the stopped quotes stay reserved, and nothing is signed on their line, until a page read after the stop returns a block and the header reaches it",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/stopped.rig.ts:428",
+      "tests/rig/stopped.rig.ts:286",
+      "tests/rig/stopped.rig.ts:420"
+     ]
+    }
+   ]
   },
   {
    "id": "N1-12",
@@ -332,7 +344,16 @@
     "TS2339 src/loop/reads.ts:109",
     "TS2367 src/loop/reads.ts:109"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/size.rig.ts",
+     "test": "a reorganised fill, on a rig of its own > H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, at H's height and without that fill, F's version answered from that branch by a node that disagrees with itself: no Bucks signature and no Bucks post, the pass incomplete and recorded; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/size.rig.ts:243"
+     ]
+    }
+   ]
   },
   {
    "id": "N1-14",
@@ -1896,6 +1917,41 @@
    ],
    "typecheck": [],
    "witnesses": []
+  },
+  {
+   "id": "N1-5c",
+   "config": "rig",
+   "tests": [
+    "tests/rig/room.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
+     "afterSha256": "35258154c4e53ea63a61c51d013b6093f22da48ba0d2a59366a26b543df16927"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "dda129e162d04f220b71d0f7a89c3bac639747ae5b59eaef2dab60039d63ebcd",
+     "afterSha256": "4f91aba2a2bf7bae25cebac69fdee54cb42216014df2087437760f41fb1d14f0"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7eea024d4b71ed5f0a9a8f4f3d5356141cb7cef73b20bbd9790130f34a837381",
+     "afterSha256": "9c8273834f7a3cf025bb5711e95584a11ec32c09adcaa4839b5dd546cd74794a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/room.rig.ts",
+     "test": "the room it signs > a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/room.rig.ts:189"
+     ]
+    }
+   ]
   }
  ]
 }

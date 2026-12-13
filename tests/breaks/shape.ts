@@ -16,6 +16,12 @@ export function list(value: unknown, what: string): unknown[] {
   return value;
 }
 
+/** A true or false, or a throw. */
+export function flag(value: unknown, what: string): boolean {
+  if (typeof value !== 'boolean') throw new Error(`${what}: not true or false`);
+  return value;
+}
+
 /** A whole number, or a throw. */
 export function whole(value: unknown, what: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) throw new Error(`${what}: not a whole number`);

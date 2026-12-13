@@ -1,16 +1,21 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
 import type { Identity, Manifest, Receipt, RowResult, Totals } from './manifest.js';
-import { equalsBaseline, FAULT, framesOf, greenFaults, observePlanted, reportOf, sha256, typecheckErrors } from './observe.js';
-import type { CaseSeen, Declared, Ending, Expected, Failure, ModuleSeen, Report, Row } from './observe.js';
+import { equalsBaseline, FAULT, framesOf, greenFaults, observePlanted, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
+import type { CaseSeen, Declared, Ending, Expected, Failure, ModuleSeen, Report, Row, SuiteSeen } from './observe.js';
+import { FIXTURES_DIR, REPORT_VARIABLE, REPORTER_FILE, VITEST_BIN } from './reporter.js';
 
 const ROOT = '/work/tree';
 const FILE = 'tests/rig/cap.rig.ts';
 const OTHER = 'tests/rig/two.rig.ts';
 const CASE = 'the cap > a standing quote still fills after the trip';
 const NEXT = 'the cap > a later case';
+const SUITE = 'the cap > a suite';
 const ASSERTION = 'AssertionError';
 const AT = `${FILE}:37`;
 const CALLED = `${FILE}:66`;
@@ -19,17 +24,18 @@ const RED: Ending = { exit: 1, signal: null, cutoff: false, spawnError: null };
 const WITNESS: Failure = { file: FILE, test: CASE, error: ASSERTION, frames: [AT, CALLED] };
 const PAPERS = 'tests/breaks';
 const HOOK = { file: FILE, error: 'Error', frames: ['src/records/index.ts:102', AT] };
+const FIXTURE_RUN_LIMIT_MS = 60_000;
 
 function passed(name: string): CaseSeen {
-  return { name, mode: 'run', state: 'passed', errors: [] };
+  return { name, mode: 'run', fails: false, state: 'passed', errors: [] };
 }
 
 function failed(name: string, error = ASSERTION, frames = [AT, CALLED], message = 'expected 1 to be 2'): CaseSeen {
-  return { name, mode: 'run', state: 'failed', errors: [{ name: error, message, frames }] };
+  return { name, mode: 'run', fails: false, state: 'failed', errors: [{ name: error, message, frames }] };
 }
 
 function report(cases: CaseSeen[], file = FILE): Report {
-  return { reason: cases.some((item) => item.state === 'failed') ? 'failed' : 'passed', unhandled: [], modules: [{ file, errors: [], cases }] };
+  return { reason: cases.some((item) => item.state === 'failed') ? 'failed' : 'passed', unhandled: [], modules: [{ file, errors: [], suites: [], cases }] };
 }
 
 function row(change: Partial<Row> = {}): Row {
@@ -43,11 +49,15 @@ function line(id: string, rowClass: Expected['rowClass'], change: Partial<Expect
 }
 
 function hookRun(file: string, frames: string[], cases: CaseSeen[]): ModuleSeen {
-  return { file, errors: [{ name: 'Error', message: 'h', frames }], cases };
+  return { file, errors: [{ name: 'Error', message: 'h', frames }], suites: [], cases };
 }
 
 const OWN = [`${FILE} > ${CASE}`, `${FILE} > ${NEXT}`].sort();
 const GREEN_REPORT = report([passed(CASE), passed(NEXT)]);
+
+function suited(suite: SuiteSeen): Report {
+  return { ...GREEN_REPORT, modules: [{ file: FILE, errors: [], suites: [suite], cases: [passed(CASE), passed(NEXT)] }] };
+}
 const RED_REPORT = report([failed(CASE), passed(NEXT)]);
 
 function only(faults: string[], fault: string): void {
@@ -71,7 +81,7 @@ describe('frames', () => {
 
 describe("the reporter's file", () => {
   const raw = (file: string, state = 'failed'): string =>
-    JSON.stringify({ reason: 'failed', unhandled: [], modules: [{ file: `${ROOT}/${file}`, errors: [], cases: [{ name: CASE, mode: 'run', state, errors: [{ name: ASSERTION, message: 'm', stack: `at ${ROOT}/${AT}:1` }] }] }] });
+    JSON.stringify({ reason: 'failed', unhandled: [], modules: [{ file: `${ROOT}/${file}`, errors: [], suites: [], cases: [{ name: CASE, mode: 'run', fails: false, state, errors: [{ name: ASSERTION, message: 'm', stack: `at ${ROOT}/${AT}:1` }] }] }] });
 
   it('reads every file, case and error, with frames', () => {
     expect(reportOf(raw(FILE), ROOT)).toEqual(report([failed(CASE, ASSERTION, [AT], 'm')]));
@@ -81,25 +91,36 @@ describe("the reporter's file", () => {
     expect(() => reportOf(raw('../other/tests/rig/cap.rig.ts'), ROOT)).toThrow(/not a file of the tree/);
     expect(() => reportOf(raw(FILE, ''), ROOT)).toThrow(/state: not a text/);
   });
+
+  it('refuses a case that does not say whether it declares that it fails, and a file with no list of suites', () => {
+    expect(() => reportOf(raw(FILE).replace('"fails":false,', ''), ROOT)).toThrow(/fails: not true or false/);
+    expect(() => reportOf(raw(FILE).replace('"suites":[],', ''), ROOT)).toThrow(/suites: not a list/);
+  });
 });
 
 describe('a green phase', () => {
   it('holds when every case of exactly the row files passed, exit 0, as in the own green', () => {
     expect(greenFaults('own green', GREEN, GREEN_REPORT, [FILE], null)).toEqual([]);
     expect(greenFaults('restored green', GREEN, GREEN_REPORT, [FILE], OWN)).toEqual([]);
+    expect(greenFaults('own green', GREEN, suited({ name: SUITE, mode: 'run', fails: false }), [FILE], null)).toEqual([]);
   });
 
   it.each([
     ['a skipped case', report([{ ...passed(CASE), mode: 'skip', state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.skipped],
     ['a todo case', report([{ ...passed(CASE), mode: 'todo', state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.todo],
     ['an only case', report([{ ...passed(CASE), mode: 'only' }, passed(NEXT)]), GREEN, FAULT.only],
+    ['an expected failure, which Vitest reports as passed', report([{ ...passed(CASE), fails: true }, passed(NEXT)]), GREEN, FAULT.expectedFailure],
+    ['a skipped suite', suited({ name: SUITE, mode: 'skip', fails: false }), GREEN, FAULT.skipped],
+    ['a todo suite', suited({ name: SUITE, mode: 'todo', fails: false }), GREEN, FAULT.todo],
+    ['an only suite', suited({ name: SUITE, mode: 'only', fails: false }), GREEN, FAULT.only],
+    ['a suite declared to fail', suited({ name: SUITE, mode: 'run', fails: true }), GREEN, FAULT.expectedFailure],
     ['a skipped state', report([{ ...passed(CASE), state: 'skipped' }, passed(NEXT)]), GREEN, FAULT.skipped],
     ['a pending case', report([{ ...passed(CASE), state: 'pending' }, passed(NEXT)]), GREEN, FAULT.pending],
-    ['a failed hook', { ...GREEN_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], cases: [passed(CASE), passed(NEXT)] }] }, GREEN, FAULT.hook],
+    ['a failed hook', { ...GREEN_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], suites: [], cases: [passed(CASE), passed(NEXT)] }] }, GREEN, FAULT.hook],
     ['an unhandled error', { ...GREEN_REPORT, unhandled: [{ name: 'Error', message: 'u', frames: [] }] }, GREEN, FAULT.unhandled],
     ['an interrupted run', { ...GREEN_REPORT, reason: 'interrupted' }, GREEN, FAULT.interrupted],
     ['a file of the row missing', { ...GREEN_REPORT, modules: [] }, GREEN, FAULT.selection],
-    ['a file not of the row', { ...GREEN_REPORT, modules: [...GREEN_REPORT.modules, { file: OTHER, errors: [], cases: [passed(CASE)] }] }, GREEN, FAULT.selection],
+    ['a file not of the row', { ...GREEN_REPORT, modules: [...GREEN_REPORT.modules, { file: OTHER, errors: [], suites: [], cases: [passed(CASE)] }] }, GREEN, FAULT.selection],
     ['a failed case', RED_REPORT, RED, FAULT.notPassed],
     ['exit 1 with every case passed', GREEN_REPORT, RED, FAULT.exit],
     ['no case', report([]), GREEN, FAULT.noTests],
@@ -136,7 +157,7 @@ describe('the planted phase', () => {
 
   it("is red elsewhere for the witness's title and assertion in another file", () => {
     const both = row({ tests: [FILE, OTHER] });
-    const seen: Report = { reason: 'failed', unhandled: [], modules: [{ file: FILE, errors: [], cases: [passed(CASE), passed(NEXT)] }, { file: OTHER, errors: [], cases: [failed(CASE)] }] };
+    const seen: Report = { reason: 'failed', unhandled: [], modules: [{ file: FILE, errors: [], suites: [], cases: [passed(CASE), passed(NEXT)] }, { file: OTHER, errors: [], suites: [], cases: [failed(CASE)] }] };
     const own = [...OWN, `${OTHER} > ${CASE}`].sort();
     expect(observePlanted(both, NONE, RED, seen, own)).toMatchObject({ rowClass: 'red-elsewhere', found: [false] });
   });
@@ -154,8 +175,9 @@ describe('the planted phase', () => {
 
   it.each([
     ['exit 0 with a failed case', RED_REPORT, GREEN, FAULT.exit],
-    ['a failed hook it does not declare', { ...RED_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], cases: [failed(CASE), passed(NEXT)] }] }, RED, FAULT.hook],
+    ['a failed hook it does not declare', { ...RED_REPORT, modules: [{ file: FILE, errors: [{ name: 'Error', message: 'h', frames: [AT] }], suites: [], cases: [failed(CASE), passed(NEXT)] }] }, RED, FAULT.hook],
     ['a skipped case', report([failed(CASE), { ...passed(NEXT), mode: 'skip', state: 'skipped' }]), RED, FAULT.skipped],
+    ['a witness case declared to fail', report([{ ...failed(CASE), fails: true }, passed(NEXT)]), RED, FAULT.expectedFailure],
     ['a cut-off run', RED_REPORT, { ...RED, cutoff: true }, FAULT.hung],
     ['cases that are not the own green', report([failed(CASE)]), RED, FAULT.cases],
   ])('is invalid, with no class, for %s', (_, seen, ended, fault) => {
@@ -184,7 +206,7 @@ describe('the planted phase', () => {
     const both = row({ tests: [OTHER, FILE] });
     const own = [...OWN, `${OTHER} > ${CASE}`, `${OTHER} > ${NEXT}`].sort();
     const allowed = { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: 2 } };
-    const seen = (frames: string[]): Report => ({ reason: 'failed', unhandled: [], modules: [hookRun(OTHER, frames, skipped), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] });
+    const seen = (frames: string[]): Report => ({ reason: 'failed', unhandled: [], modules: [hookRun(OTHER, frames, skipped), { file: FILE, errors: [], suites: [], cases: [failed(CASE), passed(NEXT)] }] });
     expect(observePlanted(both, allowed, RED, seen(HOOK.frames), own)).toMatchObject({ rowClass: 'red', faults: [], found: [true] });
     const undeclared = observePlanted(both, NONE, RED, seen(HOOK.frames), own);
     expect(undeclared.rowClass).toBeNull();
@@ -193,20 +215,20 @@ describe('the planted phase', () => {
     const another = observePlanted(both, allowed, RED, seen([AT]), own);
     expect(another.rowClass).toBeNull();
     expect(another.faults.filter((fault) => fault.startsWith(FAULT.hook))).toHaveLength(1);
-    const twice: Report = { ...seen(HOOK.frames), modules: [{ ...hookRun(OTHER, HOOK.frames, skipped), errors: [{ name: 'Error', message: 'h', frames: HOOK.frames }, { name: 'Error', message: 'h', frames: HOOK.frames }] }, { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
+    const twice: Report = { ...seen(HOOK.frames), modules: [{ ...hookRun(OTHER, HOOK.frames, skipped), errors: [{ name: 'Error', message: 'h', frames: HOOK.frames }, { name: 'Error', message: 'h', frames: HOOK.frames }] }, { file: FILE, errors: [], suites: [], cases: [failed(CASE), passed(NEXT)] }] };
     expect(observePlanted(both, allowed, RED, twice, own).rowClass).toBeNull();
   });
 
   it('refuses an allowed hook that skipped another count of cases than its declared one', () => {
     const both = row({ tests: [OTHER, FILE] });
     const own = [...OWN, `${OTHER} > ${CASE}`, `${OTHER} > ${NEXT}`].sort();
-    const seen: Report = { reason: 'failed', unhandled: [], modules: [hookRun(OTHER, HOOK.frames, skipped), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
+    const seen: Report = { reason: 'failed', unhandled: [], modules: [hookRun(OTHER, HOOK.frames, skipped), { file: FILE, errors: [], suites: [], cases: [failed(CASE), passed(NEXT)] }] };
     for (const count of [1, 3]) {
       const observed = observePlanted(both, { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: count } }, RED, seen, own);
       expect(observed.rowClass).toBeNull();
       expect(observed.faults.filter((fault) => fault.startsWith(FAULT.hook))).toEqual([`${FAULT.hook}: planted: ${OTHER}: the declared hook skipped 2 cases, not ${count}`]);
     }
-    const oneRan: Report = { ...seen, modules: [hookRun(OTHER, HOOK.frames, [skipped[0] ?? passed(CASE), passed(NEXT)]), { file: FILE, errors: [], cases: [failed(CASE), passed(NEXT)] }] };
+    const oneRan: Report = { ...seen, modules: [hookRun(OTHER, HOOK.frames, [skipped[0] ?? passed(CASE), passed(NEXT)]), { file: FILE, errors: [], suites: [], cases: [failed(CASE), passed(NEXT)] }] };
     expect(observePlanted(both, { ...NONE, allowedHook: { ...HOOK, file: OTHER, skipped: 2 } }, RED, oneRan, own).rowClass).toBeNull();
   });
 });
@@ -217,6 +239,59 @@ describe("the typecheck's result", () => {
     expect(typecheckErrors(output)).toEqual(['TS2367 src/a.ts:3', 'TS6133 src/b.ts:9']);
     expect(typecheckErrors(output.split('\n').reverse().join('\n'))).toEqual(typecheckErrors(output));
     expect(typecheckErrors('')).toEqual([]);
+  });
+
+  const PHASE = 'planted typecheck';
+  const OUTPUT = ["src/b.ts(9,2): error TS6133: 'x' is declared but its value is never read.", 'src/a.ts(3,1): error TS2367: no overlap.'].join('\n');
+  const REQUIRED = ['TS2367 src/a.ts:3', 'TS6133 src/b.ts:9'];
+  const ERRORS_EXIT: Ending = { ...GREEN, exit: 2 };
+  const UNREAD = "error TS5058: The specified path does not exist: 'tsconfig.rig.json'.";
+
+  it('holds at exit 0 with no error when none is required, and at another exit with exactly the required errors', () => {
+    expect(typecheckFaults(PHASE, GREEN, '', [])).toEqual([]);
+    expect(typecheckFaults(PHASE, ERRORS_EXIT, OUTPUT, REQUIRED)).toEqual([]);
+  });
+
+  it.each([
+    ['an error line it does not read, where no error is required', { ...GREEN, exit: 1 }, UNREAD, []],
+    ['a failed exit with nothing printed', { ...GREEN, exit: 1 }, '', []],
+    ['an error line it does not read beside the required ones', ERRORS_EXIT, `${OUTPUT}\n${UNREAD}`, REQUIRED],
+    ['exit 0 beside errors', GREEN, OUTPUT, REQUIRED],
+    ['other errors than the required', ERRORS_EXIT, OUTPUT, ['TS2367 src/a.ts:3']],
+    ['no error where errors are required', GREEN, '', REQUIRED],
+    ['a cut-off', { ...GREEN, cutoff: true }, '', []],
+    ['a signal', { ...GREEN, exit: null, signal: 'SIGKILL' }, '', []],
+    ['a compiler that never started', { ...GREEN, spawnError: 'ENOENT' }, '', []],
+  ])('refuses %s', (_, ended, output, required) => {
+    only(typecheckFaults(PHASE, ended, output, required), FAULT.typecheck);
+  });
+});
+
+describe('the reporter, on real runs of made-up test files', () => {
+  const PLAIN = `${FIXTURES_DIR}/plain.fixture.ts`;
+  const EXPECTED_FAILURE = `${FIXTURES_DIR}/expected-failure.fixture.ts`;
+  const SUITES = `${FIXTURES_DIR}/suites.fixture.ts`;
+
+  it('keeps what a run must refuse, an expected failure and a skipped or todo suite, and passes a plain file', { timeout: FIXTURE_RUN_LIMIT_MS }, () => {
+    const root = process.cwd();
+    const dir = mkdtempSync(join(tmpdir(), 'breaks-reporter-'));
+    const path = join(dir, 'report.json');
+    let ran: ReturnType<typeof spawnSync>;
+    let seen: Report;
+    try {
+      ran = spawnSync(process.execPath, [join(...VITEST_BIN), 'run', '--no-cache', '--config', `${FIXTURES_DIR}/vitest.config.ts`, `--reporter=${REPORTER_FILE}`], { cwd: root, env: { ...process.env, [REPORT_VARIABLE]: path }, timeout: FIXTURE_RUN_LIMIT_MS, windowsHide: true });
+      seen = reportOf(readFileSync(path, 'utf8'), root);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+    const ended: Ending = { exit: ran.status, signal: ran.signal, cutoff: false, spawnError: null };
+    const of = (file: string): Report => ({ ...seen, modules: seen.modules.filter((module) => module.file === file) });
+    expect(greenFaults('own green', ended, of(PLAIN), [PLAIN], null)).toEqual([]);
+    expect(greenFaults('own green', ended, of(EXPECTED_FAILURE), [EXPECTED_FAILURE], null)).toEqual([`${FAULT.expectedFailure}: own green: ${EXPECTED_FAILURE} > an expected failure > fails as it declares`]);
+    expect(greenFaults('own green', ended, of(SUITES), [SUITES], null)).toEqual([
+      `${FAULT.todo}: own green: ${SUITES} > suite directives > a suite left to do`,
+      `${FAULT.skipped}: own green: ${SUITES} > suite directives > a skipped suite`,
+    ]);
   });
 });
 

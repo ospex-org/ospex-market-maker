@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 
-import { fields, list, parsed, text } from './shape.js';
+import { fields, flag, list, parsed, text } from './shape.js';
 
 /** The classes a row can have, in the order the totals print them. Credit is the first class alone. */
 export const CLASSES = ['red', 'red-elsewhere', 'survived', 'spec-error', 'not-run'] as const;
@@ -24,6 +24,7 @@ export const FAULT = {
   selection: 'SELECTION',
   skipped: 'SKIPPED',
   todo: 'TODO',
+  expectedFailure: 'EXPECTED-FAILURE',
   only: 'ONLY',
   pending: 'PENDING',
   hook: 'HOOK-FAILED',
@@ -41,12 +42,15 @@ const PASSED = 'passed';
 const FAILED = 'failed';
 const SKIPPED = 'skipped';
 const RUN_MODE = 'run';
+const SKIP_MODE = 'skip';
+const TODO_MODE = 'todo';
 const INTERRUPTED_REASON = 'interrupted';
 const NODE_MODULES = 'node_modules';
 const FILE_URL = 'file://';
 const FRAME = /\bat (?:.*? \()?(.+?):(\d+):\d+\)?$/;
 const DRIVE_URL = /^\/[A-Za-z]:\//;
 const TYPECHECK_ERROR = /^(.+?)\((\d+),\d+\): error (TS\d+):/;
+const COMPILER_ERROR = /\berror TS\d+:/;
 const PASS_EXIT = 0;
 const FAIL_EXIT = 1;
 
@@ -56,9 +60,17 @@ export interface ErrorSeen {
   frames: string[];
 }
 
+/** A suite as declared: its full name, its mode, and whether it declares that it fails. */
+export interface SuiteSeen {
+  name: string;
+  mode: string;
+  fails: boolean;
+}
+
 export interface CaseSeen {
   name: string;
   mode: string;
+  fails: boolean;
   state: string;
   errors: ErrorSeen[];
 }
@@ -66,6 +78,7 @@ export interface CaseSeen {
 export interface ModuleSeen {
   file: string;
   errors: ErrorSeen[];
+  suites: SuiteSeen[];
   cases: CaseSeen[];
 }
 
@@ -197,7 +210,7 @@ function errorsOf(value: unknown, what: string, root: string): ErrorSeen[] {
   });
 }
 
-/** The reporter's file, read: every file and case it names, with each error's frames in the repo. A file outside the root is refused. */
+/** The reporter's file, read: every file, suite and case it names, with each error's frames in the repo. A file outside the root is refused. */
 export function reportOf(json: string, root: string): Report {
   const top = parsed(json, 'report');
   const modules = list(top.get('modules'), 'report: modules').map((item, at) => {
@@ -205,16 +218,25 @@ export function reportOf(json: string, root: string): Report {
     const where = text(module.get('file'), `report: module ${at}: file`);
     const file = inRepo(where, root);
     if (file === null) throw new Error(`report: module ${at}: ${where} is not a file of the tree`);
+    const suites = list(module.get('suites'), `${file}: suites`).map((entry, index) => {
+      const item = fields(entry, `${file}: suite ${index}`);
+      return {
+        name: text(item.get('name'), `${file}: suite ${index}: name`),
+        mode: text(item.get('mode'), `${file}: suite ${index}: mode`),
+        fails: flag(item.get('fails'), `${file}: suite ${index}: fails`),
+      };
+    });
     const cases = list(module.get('cases'), `${file}: cases`).map((entry, index) => {
       const item = fields(entry, `${file}: case ${index}`);
       return {
         name: text(item.get('name'), `${file}: case ${index}: name`),
         mode: text(item.get('mode'), `${file}: case ${index}: mode`),
+        fails: flag(item.get('fails'), `${file}: case ${index}: fails`),
         state: text(item.get('state'), `${file}: case ${index}: state`),
         errors: errorsOf(item.get('errors'), `${file}: case ${index}: errors`, root),
       };
     });
-    return { file, errors: errorsOf(module.get('errors'), `${file}: errors`, root), cases };
+    return { file, errors: errorsOf(module.get('errors'), `${file}: errors`, root), suites, cases };
   });
   return { reason: text(top.get('reason'), 'report: reason'), unhandled: errorsOf(top.get('unhandled'), 'report: unhandled', root), modules };
 }
@@ -247,12 +269,39 @@ export function caseIds(report: Report): string[] {
   return report.modules.flatMap((module) => module.cases.map((item) => `${module.file} > ${item.name}`)).sort();
 }
 
-function endingFaults(phase: string, ending: Ending, report: Report | null): string[] {
+function stoppedFaults(phase: string, ending: Ending): string[] {
   if (ending.spawnError !== null) return [`${ending.spawnError.startsWith(FAULT.notStarted) ? FAULT.notStarted : FAULT.spawn}: ${phase}: ${ending.spawnError}`];
   if (ending.cutoff) return [`${FAULT.hung}: ${phase}`];
   if (ending.signal !== null) return [`${FAULT.signal}: ${phase}: ${ending.signal}`];
-  if (report === null) return [`${FAULT.noReport}: ${phase}: exit ${ending.exit}`];
   return [];
+}
+
+function endingFaults(phase: string, ending: Ending, report: Report | null): string[] {
+  const stopped = stoppedFaults(phase, ending);
+  if (stopped.length > 0) return stopped;
+  return report === null ? [`${FAULT.noReport}: ${phase}: exit ${ending.exit}`] : [];
+}
+
+/**
+ * The faults of a typecheck: it ended by itself, every error line of its output is one this battery reads, its exit is
+ * 0 exactly when it shows no error, and the errors it shows are the required ones.
+ */
+export function typecheckFaults(phase: string, ending: Ending, output: string, required: string[]): string[] {
+  const stopped = stoppedFaults(phase, ending);
+  if (stopped.length > 0) return stopped.map((fault) => `${FAULT.typecheck}: ${fault}`);
+  const unread = output.split('\n').map((line) => line.trim()).filter((line) => COMPILER_ERROR.test(line) && !TYPECHECK_ERROR.test(line));
+  const errors = typecheckErrors(output);
+  const faults = unread.map((line) => `${FAULT.typecheck}: ${phase}: an error line it does not read: ${line}`);
+  if ((ending.exit === PASS_EXIT) !== (errors.length === 0 && unread.length === 0)) faults.push(`${FAULT.typecheck}: ${phase}: exit ${ending.exit} with ${errors.length} errors read`);
+  if (!sameList(errors, required)) faults.push(`${FAULT.typecheck}: ${phase}: ${JSON.stringify(errors)}, required ${JSON.stringify(required)}`);
+  return faults;
+}
+
+function directiveFault(phase: string, where: string, mode: string, fails: boolean): string | null {
+  if (mode === SKIP_MODE) return `${FAULT.skipped}: ${phase}: ${where}`;
+  if (mode === TODO_MODE) return `${FAULT.todo}: ${phase}: ${where}`;
+  if (mode !== RUN_MODE) return `${FAULT.only}: ${phase}: ${where}`;
+  return fails ? `${FAULT.expectedFailure}: ${phase}: ${where}` : null;
 }
 
 function hookOf(module: ModuleSeen, error: ErrorSeen): HookFailure {
@@ -261,9 +310,9 @@ function hookOf(module: ModuleSeen, error: ErrorSeen): HookFailure {
 
 /**
  * The faults of a completed run, whatever its phase: it ended by itself, its report names exactly the row's files, no
- * error went unhandled, and every case ran and passed or failed. A declared hook alone excuses its file's failed hook
- * and its skipped cases, and only when the hook is exactly the one declared and, where a count is declared, it skipped
- * exactly that many.
+ * error went unhandled, no suite or case is skipped, left to do, run alone or declared to fail, and every case ran and
+ * passed or failed. A declared hook alone excuses its file's failed hook and its skipped cases, and only when the hook
+ * is exactly the one declared and, where a count is declared, it skipped exactly that many.
  */
 export function completedFaults(phase: string, ending: Ending, report: Report | null, files: string[], declaredHook: HookFailure | null, declaredSkips: number | null): string[] {
   const ended = endingFaults(phase, ending, report);
@@ -279,10 +328,13 @@ export function completedFaults(phase: string, ending: Ending, report: Report | 
     const excused = sameAsDeclared && (declaredSkips === null || skips === declaredSkips);
     if (sameAsDeclared && !excused) faults.push(`${FAULT.hook}: ${phase}: ${module.file}: the declared hook skipped ${skips} cases, not ${declaredSkips}`);
     else if (module.errors.length > 0 && !excused) faults.push(`${FAULT.hook}: ${phase}: ${module.file}: ${module.errors.map((error) => `${error.name} at ${error.frames[0] ?? 'no frame'}`).join(', ')}`);
+    for (const suite of module.suites) {
+      const fault = directiveFault(phase, `${module.file} > ${suite.name}`, suite.mode, suite.fails);
+      if (fault !== null) faults.push(fault);
+    }
     for (const item of module.cases) {
-      if (item.mode === 'skip') faults.push(`${FAULT.skipped}: ${phase}: ${module.file} > ${item.name}`);
-      else if (item.mode === 'todo') faults.push(`${FAULT.todo}: ${phase}: ${module.file} > ${item.name}`);
-      else if (item.mode !== RUN_MODE) faults.push(`${FAULT.only}: ${phase}: ${module.file} > ${item.name}`);
+      const fault = directiveFault(phase, `${module.file} > ${item.name}`, item.mode, item.fails);
+      if (fault !== null) faults.push(fault);
       else if (item.state === SKIPPED && !excused) faults.push(`${FAULT.skipped}: ${phase}: ${module.file} > ${item.name}`);
       else if (item.state !== PASSED && item.state !== FAILED && item.state !== SKIPPED) faults.push(`${FAULT.pending}: ${phase}: ${module.file} > ${item.name}`);
     }

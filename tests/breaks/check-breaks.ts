@@ -7,23 +7,20 @@ import { fileURLToPath } from 'node:url';
 
 import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
 import type { Identity, Manifest, Receipt, RowResult } from './manifest.js';
-import { caseIds, FAULT, greenFaults, observePlanted, reportOf, sameList, sha256, typecheckErrors } from './observe.js';
+import { caseIds, FAULT, greenFaults, observePlanted, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
 import type { Config, Declared, Ending, Expected, Report, Row } from './observe.js';
-import { REPORT_VARIABLE } from './reporter.js';
+import { BREAKS_DIR, REPORT_VARIABLE, REPORTER_FILE, VITEST_BIN } from './reporter.js';
 
-const BREAKS_DIR = 'tests/breaks';
 const MANIFEST_FILE = `${BREAKS_DIR}/manifest.json`;
 const BASELINE_FILE = `${BREAKS_DIR}/baseline.json`;
 const PARTS_FILE = `${BREAKS_DIR}/parts.json`;
 const PLANTS_DIR = `${BREAKS_DIR}/plants`;
-const REPORTER_FILE = `./${BREAKS_DIR}/reporter.ts`;
 const OFFLINE_CONFIG = `${BREAKS_DIR}/vitest.config.ts`;
 const OFFLINE_SUFFIX = '.check.ts';
 const BEFORE_SUFFIX = 'old';
 const AFTER_SUFFIX = 'new';
 const CONFIG_ARGS: Record<Config, string[]> = { unit: [], rig: ['--config', 'vitest.rig.config.ts'] };
 const VITEST_ARGS = ['run', '--no-cache', '--reporter=default', `--reporter=${REPORTER_FILE}`];
-const VITEST_BIN = ['node_modules', 'vitest', 'vitest.mjs'];
 const TSC_BIN = ['node_modules', 'typescript', 'bin', 'tsc'];
 const TYPECHECK_PROJECT = 'tsconfig.rig.json';
 const DEPENDENCIES_DIR = 'node_modules';
@@ -285,9 +282,8 @@ async function runRow(row: Row, declared: Declared, tree: string, logs: string):
   const notRestored = targets.filter((target) => !readFileSync(join(tree, target)).equals(committed.get(target) ?? Buffer.alloc(0)));
   if (notRestored.length > 0) faults.push(`${FAULT.notRestored}: ${notRestored.join(', ')}`);
   const errors = typecheckErrors(typecheck.output);
-  const typecheckDone = typecheck.ending.spawnError === null && !typecheck.ending.cutoff && typecheck.ending.signal === null;
-  if (!typecheckDone) faults.push(`${FAULT.typecheck}: ${ending(typecheck)}`);
-  else if (!sameList(errors, row.typecheck)) faults.push(`${FAULT.typecheck}: ${JSON.stringify(errors)}, required ${JSON.stringify(row.typecheck)}`);
+  const typecheckSeen = typecheckFaults(PHASES.typecheck, typecheck.ending, typecheck.output, row.typecheck);
+  faults.push(...typecheckSeen);
   if (planted.reportError !== null) faults.push(`${FAULT.noReport}: ${PHASES.planted}: ${planted.reportError}`);
   const observed = observePlanted(row, declared, planted.ending, planted.report, ownCases);
   faults.push(...observed.faults);
@@ -297,7 +293,7 @@ async function runRow(row: Row, declared: Declared, tree: string, logs: string):
     showLog(`${row.id} ${PHASES.planted}`, planted);
     showLog(`${row.id} ${PHASES.restored}`, restored);
   }
-  if (!typecheckDone || !sameList(errors, row.typecheck)) showLog(`${row.id} ${PHASES.typecheck}`, typecheck);
+  if (typecheckSeen.length > 0) showLog(`${row.id} ${PHASES.typecheck}`, typecheck);
   const result: RowResult = { id: row.id, rowClass: observed.rowClass, first: observed.first, credited: faults.length === 0 && observed.rowClass === 'red', faults };
   return {
     result,
@@ -371,7 +367,7 @@ async function runRows(options: Options, repo: string, commit: string, tree: str
   const offlineFaults = [...(offline.reportError === null ? [] : [`${FAULT.noReport}: ${PHASES.offline}: ${offline.reportError}`]), ...greenFaults(PHASES.offline, offline.ending, offline.report, checks, null)];
   const pristine = await run([process.execPath, join(tree, ...TSC_BIN), '-p', TYPECHECK_PROJECT], tree, join(logs, 'pristine-typecheck.log'), TYPECHECK_LIMIT_MS, {});
   const pristineErrors = typecheckErrors(pristine.output);
-  const pristineFaults = pristine.ending.exit === 0 && pristineErrors.length === 0 ? [] : [`${FAULT.typecheck}: ${PHASES.pristine}: ${ending(pristine)} ${JSON.stringify(pristineErrors)}`];
+  const pristineFaults = typecheckFaults(PHASES.pristine, pristine.ending, pristine.output, []);
   if (offlineFaults.length > 0) showLog(PHASES.offline, offline);
   if (pristineFaults.length > 0) showLog(PHASES.pristine, pristine);
   partFaults.push(...offlineFaults, ...pristineFaults);

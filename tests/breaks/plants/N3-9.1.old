@@ -1,0 +1,4 @@
+      if (settings.stalenessCeilingSeconds !== null && ageSeconds > settings.stalenessCeilingSeconds) {
+        episodes.held('stale', marketId, { ageSeconds });
+        continue;
+      }

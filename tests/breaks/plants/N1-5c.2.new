@@ -1,0 +1,1 @@
+      const book = bookOf(want.line, { ...r.cut, lines: DETECTING.get(this.#memory) ?? r.cut.lines }, this.state.fills, counted, r.finalTip.number);

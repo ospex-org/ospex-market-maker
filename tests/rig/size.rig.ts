@@ -3,14 +3,14 @@
 // bet crossing it risks t − 100 to win 100. The size S and the limit D are both 100,000 (a dime). The chain's
 // positions are read from the positions contract; the book from the courier over HTTP.
 
-import { getAddress, type Address, type Hex } from 'viem';
+import { encodeFunctionData, getAddress, type Abi, type Address, type Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { MIN_ODDS_TICK } from '../../src/pricing/constants.js';
 import { loadState, saveState } from '../../src/state/v3/index.js';
 import { receiptOnceMined } from './chain.js';
 import type { FeedOdds } from './feed.js';
-import { CENT, DAY, START_BEFORE_DATE, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, DAY, START_BEFORE_DATE, intercepting, openReleased, postsOn, startMakerRig, viewAnsweredAt, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bet crossing a quote at 204 risks 104 a lot; its highest crossing tick is 196: (204 − 100)(196 − 100) = 9,984 ≤ 10,000. */
 const CROSS_204 = 196;
@@ -116,7 +116,7 @@ const BUCKS_LEFT = 4_000n;
 const LIMIT = 100_000n;
 const FREED_LOTS = 9_900n;
 
-/** The empty blocks of the branch F is read from: it outgrows H's branch, which holds one block past their parent. */
+/** The empty blocks of the branch F is read from; H's branch is mined to the same height, its first block holding the Celtics cent. */
 const BRANCH_B_BLOCKS = 3;
 /** What a cent of Celtics at 204 gives Flow A's Celtics side in profit: 104 a lot for 96 lots. */
 const CENT_PROFIT = 9_984n;
@@ -197,7 +197,7 @@ describe('a reorganised fill, on a rig of its own', () => {
     expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
   });
 
-  it("H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, above H and without that fill: the pass incomplete, recorded, and no Bucks signature; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks", async () => {
+  it("H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, at H's height and without that fill, F's version answered from that branch by a node that disagrees with itself: no Bucks signature and no Bucks post, the pass incomplete and recorded; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks", async () => {
     const spread = mr.rig.addresses.spread;
     game = await mr.tiedGame({ home: 'Milwaukee Bucks', away: 'Boston Celtics', odds: { moneyline: null, total: null } });
     await maker.pass();
@@ -213,6 +213,8 @@ describe('a reorganised fill, on a rig of its own', () => {
     await mr.rig.mine(BRANCH_B_BLOCKS);
     const branchB: Array<Record<string, unknown>> = [];
     for (let n = parent + 1n; n <= parent + BigInt(BRANCH_B_BLOCKS); n++) branchB.push((await mr.rig.rpc('eth_getBlockByNumber', [`0x${n.toString(16)}`, false])) as Record<string, unknown>);
+    const versionData = encodeFunctionData({ abi: mr.rig.abis.OspexMatching as Abi, functionName: 's_version', args: [mr.account] });
+    const versionAtF = await mr.rig.rpc('eth_call', [{ to: mr.rig.addresses.matching, data: versionData }, { blockHash: String(branchB[branchB.length - 1]?.hash), requireCanonical: true }]);
     await mr.rig.rpc('evm_revert', [snap]);
     const cent = await mr.crossOld(celtics.orderHash, { positionType: 0, oddsTick: CROSS_204, risk: CENT });
     if (!cent.filled) throw new Error(`the Celtics cent: ${cent.reason}`);
@@ -220,22 +222,27 @@ describe('a reorganised fill, on a rig of its own', () => {
     expect(BigInt(onA.blockNumber)).toBe(parent + 1n);
     expect(onA.blockHash.toLowerCase()).not.toBe(String(branchB[0]?.hash).toLowerCase());
     expect((await mr.position(game.gameId, spread, -35, 1)).profit).toBe(CENT_PROFIT);
+    await mr.rig.mine(BRANCH_B_BLOCKS - 1);
+    const hTop = (await mr.rig.rpc('eth_getBlockByNumber', ['latest', false])) as Record<string, unknown>;
+    expect(BigInt(String(hTop.number))).toBe(parent + BigInt(BRANCH_B_BLOCKS));
+    expect(await mr.rig.rpc('eth_call', [{ to: mr.rig.addresses.matching, data: versionData }, { blockHash: String(hTop.hash), requireCanonical: true }])).toBe(versionAtF);
 
     const fTop = branchB[branchB.length - 1];
     const byHash = new Map(branchB.map((b) => [String(b.hash).toLowerCase(), b]));
     const undo = intercepting(mr.node, (c) => {
       if (c.method === 'eth_getBlockByNumber' && c.params[0] === 'finalized') return { result: fTop };
       const b = c.method === 'eth_getBlockByHash' ? byHash.get(String(c.params[0]).toLowerCase()) : undefined;
-      return b === undefined ? undefined : { result: b };
+      return b === undefined ? viewAnsweredAt(c, versionData, String(fTop?.hash), versionAtF) : { result: b };
     });
     const lines = mr.events(maker).length;
+    const seen = mr.courier.seen.length;
     try {
       const apart = await maker.pass();
       const recorded = mr.events(maker).slice(lines).filter((e) => e.kind === 'notWorking');
       console.log(`# H and F apart: ${JSON.stringify(apart)}; recorded ${JSON.stringify(recorded.map((e) => [e.what, e.state, e.detail]))}`);
-      expect(apart).toMatchObject({ kind: 'incomplete', detail: expect.stringContaining(`H ${parent + 1n} (${onA.blockHash.toLowerCase()}) is not on F's chain`) });
+      expect({ signed: signedBucks(lines), posts: postsOn(mr, seen, game.gameId, 0) }).toEqual({ signed: [], posts: 0 });
+      expect(apart).toMatchObject({ kind: 'incomplete', detail: expect.stringContaining(`H ${parent + BigInt(BRANCH_B_BLOCKS)} (${String(hTop.hash).toLowerCase()}) is not on F's chain`) });
       expect(recorded.map((e) => [e.what, e.state])).toEqual([['chain', 'not working']]);
-      expect(signedBucks(lines)).toEqual([]);
       forgetF();
       maker = await mr.restart(maker);
       const noF = await maker.pass();
@@ -382,5 +389,65 @@ describe('the minimum fill floor, on a rig of its own', () => {
       ['admitted', 201],
     ]);
     expect(bucks.map((q) => [q.oddsTick, q.remaining])).toEqual([[204, BUCKS_LEFT.toString()]]);
+  });
+});
+
+describe('profit not yet final, on a rig of its own', () => {
+  let game: GameFixture;
+  const signedBucks = (from: number): EventLine[] =>
+    mr.events(maker).slice(from).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string; positionType: number }).gameId === game.gameId.toString() && Number((e.order as { positionType: number }).positionType) === 0);
+
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_size_unfinal');
+    maker = await openReleased(mr);
+    game = await mr.tiedGame({ home: 'Milwaukee Bucks', away: 'Boston Celtics', odds: { moneyline: null, total: null } });
+    await maker.pass();
+  });
+
+  it("the Bucks quote filled whole in final blocks and gone from the ledger, then a cent of Celtics above F: no Bucks signature and no Bucks post; its block dropped and the same transaction included again above F: the dropped fill marked noncanonical, still no Bucks signature and no Bucks post; once its new block is final, 9,900 of Bucks", async () => {
+    const spread = mr.rig.addresses.spread;
+    const bucks = own(await mr.book(game.gameId), spread, 0)[0] as QuoteOnBook;
+    const celtics = own(await mr.book(game.gameId), spread, 1)[0] as QuoteOnBook;
+    for (let i = 0; i <= BUCKS_CENTS; i++) expect(await mr.crossOld(bucks.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    await maker.pass();
+    expect((await mr.position(game.gameId, spread, -35, 0)).risk).toBe(LIMIT);
+    expect(own(await mr.book(game.gameId), spread, 0)).toEqual([]);
+    expect(maker.state().reservations.filter((r) => r.gameId === game.gameId).map((r) => r.orderHash.toLowerCase())).toEqual([celtics.orderHash.toLowerCase()]);
+
+    mr.finalAt(BigInt(String(await mr.rig.rpc('eth_blockNumber', []))));
+    const snap = (await mr.rig.rpc('evm_snapshot', [])) as string;
+    const cent = await mr.crossOld(celtics.orderHash, { positionType: 0, oddsTick: CROSS_204, risk: CENT });
+    if (!cent.filled) throw new Error(`the Celtics cent: ${cent.reason}`);
+    const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [cent.hash])) as Hex;
+    const dropped = (await receiptOnceMined(mr.rig, cent.hash)).blockHash.toLowerCase();
+    expect((await mr.position(game.gameId, spread, -35, 1)).profit).toBe(CENT_PROFIT);
+    const lines = mr.events(maker).length;
+    const seen = mr.courier.seen.length;
+    await maker.pass();
+    await maker.pass();
+    console.log(`# a cent of Celtics above F: Bucks signed ${JSON.stringify(signedBucks(lines).map((e) => (e.order as { riskAmount: string }).riskAmount))}, Bucks posts ${postsOn(mr, seen, game.gameId, 0)}`);
+    expect({ signed: signedBucks(lines), posts: postsOn(mr, seen, game.gameId, 0) }).toEqual({ signed: [], posts: 0 });
+    expect(fillsOf(cent.hash)).toEqual([[dropped, true]]);
+
+    await mr.rig.rpc('evm_revert', [snap]);
+    await mr.rig.mine(1);
+    await mr.rig.rpc('eth_sendRawTransaction', [raw]);
+    const again = (await receiptOnceMined(mr.rig, cent.hash)).blockHash.toLowerCase();
+    expect(again).not.toBe(dropped);
+    await maker.pass();
+    await maker.pass();
+    const marked = mr.events(maker).slice(lines).filter((e) => e.kind === 'fillMarked');
+    expect(marked.map((e) => [String(e.identity).split(':')[0], String(e.identity).split(':')[1], e.canonical])).toEqual([[dropped, cent.hash.toLowerCase(), false]]);
+    expect(fillsOf(cent.hash)).toEqual([
+      [dropped, false],
+      [again, true],
+    ]);
+    expect({ signed: signedBucks(lines), posts: postsOn(mr, seen, game.gameId, 0) }).toEqual({ signed: [], posts: 0 });
+
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
   });
 });

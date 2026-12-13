@@ -23,7 +23,7 @@ import { nodeFor, rawHeader } from './chain.js';
 import { courierModule, rigSigner, startStack, type HookControl, type Rig, type RigAccount, type RigOrder, type Stack } from './courier.js';
 import { feedTime, stampsAt, startFeed, type Feed, type FeedOdds } from './feed.js';
 import { startHttpProxy, type HttpProxy } from './httpproxy.js';
-import { startProxy, type Proxy, type RpcCall } from './proxy.js';
+import { callData, startProxy, type Proxy, type RpcCall } from './proxy.js';
 
 /** Anvil's published test mnemonic; the rig's maker is at index 2. No key is written in this file. */
 const ANVIL_MNEMONIC = 'test test test test test test test test test test test junk';
@@ -460,4 +460,24 @@ export function ownOn(mr: MakerRig, book: readonly QuoteOnBook[], scorer: Addres
     .filter((q) => getAddress(q.account) === mr.account && getAddress(q.scorer) === getAddress(scorer))
     .map((q) => [q.lineTicks, q.positionType, q.oddsTick] as [number, number, number])
     .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
+/** The courier's path for a quote's post. */
+const ORDERS_PATH = '/v1/orders';
+
+/** The courier's posts of quotes on one game's side, among its requests from the one numbered `from` on. */
+export function postsOn(mr: MakerRig, from: number, gameId: bigint, side: 0 | 1): number {
+  return mr.courier.seen.filter((s, i) => {
+    const order = (mr.courier.bodies[i] as { order?: { gameId?: unknown; positionType?: unknown } } | undefined)?.order;
+    return i >= from && s.method === 'POST' && s.path === ORDERS_PATH && String(order?.gameId) === gameId.toString() && Number(order?.positionType) === side;
+  }).length;
+}
+
+/**
+ * A node that disagrees with itself: `result` for the one view call with this data at the block with this hash, a block
+ * the node's own chain does not hold; undefined for every other call.
+ */
+export function viewAnsweredAt(c: RpcCall, data: Hex, blockHash: string, result: unknown): Record<string, unknown> | undefined {
+  const at = c.params[1] as { blockHash?: unknown } | undefined;
+  return callData(c) === data.toLowerCase() && typeof at?.blockHash === 'string' && at.blockHash.toLowerCase() === blockHash.toLowerCase() ? { result } : undefined;
 }

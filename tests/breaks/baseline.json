@@ -14,10 +14,10 @@
 {"id": "N1-13", "class": "red"},
 {"id": "N1-14", "class": "red"},
 {"id": "N1-15", "class": "not-run"},
-{"id": "N2-1", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:109"]}},
+{"id": "N2-1", "class": "red"},
 {"id": "N2-2", "class": "red"},
-{"id": "N2-3", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:249"]}},
-{"id": "N2-4", "class": "survived"},
+{"id": "N2-3", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:296"]}},
+{"id": "N2-4", "class": "red"},
 {"id": "N2-5", "class": "red"},
 {"id": "N3-1", "class": "red"},
 {"id": "N3-2", "class": "red"},
@@ -77,5 +77,7 @@
 {"id": "N7-3r", "class": "red"},
 {"id": "N9-2b", "class": "red"},
 {"id": "N1-5b", "class": "survived"},
+{"id": "N3-9", "class": "red"},
+{"id": "N3-10", "class": "red"},
 {"id": "N1-5c", "class": "red"}
 ]}

@@ -413,7 +413,16 @@
    "typecheck": [
     "TS6133 src/loop/pass.ts:726"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:147"
+     ]
+    }
+   ]
   },
   {
    "id": "N2-2",
@@ -435,7 +444,7 @@
      "test": "never two numbers up at once > the stop blocked before the courier: no new post, the old quotes still listed; once a stop has an answer for each hash, the new line",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:126"
+      "tests/rig/two.rig.ts:166"
      ]
     }
    ]
@@ -474,7 +483,16 @@
    "typecheck": [
     "TS6133 src/loop/pass.ts:757"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "never two numbers up at once > a post answered EXPIRED, by a made-up answer in the courier's shape with the chain not advanced: recorded, the side empty; at the same header, the price changed so that each order has another hash, nothing signed or posted on that side; signed again from a newer one",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:261"
+     ]
+    }
+   ]
   },
   {
    "id": "N2-5",
@@ -496,7 +514,7 @@
      "test": "never two numbers up at once > the stop blocked and a made-up 200 whose results each carry one key more: no new post until a later stop has a known answer, and the book never lists both lines",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:145"
+      "tests/rig/two.rig.ts:185"
      ]
     }
    ]
@@ -1917,6 +1935,56 @@
    ],
    "typecheck": [],
    "witnesses": []
+  },
+  {
+   "id": "N3-9",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "6e233d86b8007646f9a530d71bdfee258960e65be4871c5d3b55c723309aa802",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a number at the staleness ceiling > one second over the ceiling, 121 seconds: nothing signed or posted, and one held record for its market, with the age",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:821"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-10",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "194f32939ac2437999ed80ad5b85d0e692181daa34534d0c538ec38630e7c6b5",
+     "afterSha256": "1c7352fd5a8aab15dfc08fa89dee1fac6fea989079d771ba0473891a6ebe54ad"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a number at the staleness ceiling > exactly the ceiling old, 120 seconds: both sides signed and posted at that age, and no stale hold",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:811"
+     ]
+    }
+   ]
   },
   {
    "id": "N1-5c",

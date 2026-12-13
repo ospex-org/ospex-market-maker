@@ -5,12 +5,11 @@
 // courier's own records.
 
 import type { Hex } from 'viem';
-import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 
-import { MOVED, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { rawHeader } from './chain.js';
+import { MOVED, MOVED_LINE, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
-/** Past the default life: a quote signed before it is expired after it. */
-const PAST_LIFE = 601n;
 /** A tick long enough for an ordinary pass to end inside it, so the loop waits there for a block past the stop. */
 const LONG_TICK = 20;
 /** The courier's path for a quote's post. */
@@ -24,6 +23,10 @@ const BUDGET_HELD = { error: "The account's posting budget is spent; try again a
 const POSTS_A_PASS = 4;
 /** A game whose start comes before the default game's: its date this many seconds from now, not a day. */
 const SOONER_START = 7_200n;
+/** MOVED's line at another price, far enough from −110 a side that both sides' ticks, and so the orders' hashes, change. */
+const REPRICED = { ...MOVED, homeOddsAmerican: -130, awayOddsAmerican: 110 };
+/** Answers given in place of the courier's by the EXPIRED case: one for each side's post. */
+const EXPIRED_ANSWERS = 2;
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -60,6 +63,30 @@ function watchBook(game: GameFixture): string[][] {
 const since = (n: number) => mr.courier.seen.slice(n).map((s) => `${s.method} ${s.path.split('?')[0]} ${s.status}${s.taken === null ? '' : ` ${s.taken}`}`);
 const stopsAndPosts = (n: number) => since(n).filter((s) => s.startsWith('POST'));
 const eventsSince = (n: number): EventLine[] => mr.events(maker).slice(n);
+/** A game's quoteSigned lines among these, on the sides given. */
+const signedOn = (lines: EventLine[], game: GameFixture, sides: number[]): EventLine[] =>
+  lines.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString() && sides.includes((e.order as { positionType: number }).positionType));
+/** The posts of a game's quotes on the sides given, among the requests from `from` on: each one's status. */
+const postsOn = (from: number, game: GameFixture, sides: number[]): number[] =>
+  mr.courier.seen.flatMap((s, i) => {
+    const order = (mr.courier.bodies[i] as { order?: { gameId: string; positionType: number } } | null)?.order;
+    return i >= from && s.method === 'POST' && s.path === POST_PATH && order !== undefined && order.gameId === game.gameId.toString() && sides.includes(order.positionType) ? [s.status] : [];
+  });
+
+/**
+ * A made-up answer in the shape of the courier's own EXPIRED refusal of a post, at the chain's time now: the case that
+ * gives it does not advance the chain to earn one, so the courier's block stays at the header that signed.
+ */
+async function expiredAnswer(): Promise<{ status: number; body: unknown }> {
+  const chainTime = await mr.rig.time();
+  return { status: 422, body: { error: "This order's expiry is at or under the chain's time plus one: it can fill in no later block.", code: 'EXPIRED', chainTime: chainTime.toString() } };
+}
+
+/** Spends each armed answer that no request took since `from`, so that none answers a later case's post. */
+async function spendAnswers(from: number, armed: number): Promise<void> {
+  const taken = mr.courier.seen.slice(from).filter((s) => s.taken === 'answer').length;
+  for (let i = taken; i < armed; i++) await fetch(`${mr.courier.url}${POST_PATH}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+}
 
 /** How often, and how many times, a test looks for the stops' answers among the maker's lines while its loop runs. */
 const STOP_LOOK_MS = 50;
@@ -101,11 +128,24 @@ describe('never two numbers up at once', () => {
   it("the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts", async () => {
     const { game, old } = await quotedGame();
     const reads = watchBook(game);
+    onTestFinished(() => {
+      mr.courier.afterAnswer = null;
+    });
     const from = mr.courier.seen.length;
     const firstEvent = mr.events(maker).length;
     mr.courier.once('POST', '/v1/stops', { drop: true });
     await mr.serve(game.key, { spread: MOVED });
-    await maker.pass();
+    const lost = await maker.pass();
+    const header = (await rawHeader(mr.rig, 'latest')).number;
+    const newLine = eventsSince(firstEvent).filter((e) => {
+      const order = e.order as { gameId: string; lineTicks: number };
+      return e.kind === 'quoteSigned' && order.gameId === game.gameId.toString() && order.lineTicks === MOVED_LINE;
+    });
+    const posts = since(from).filter((s) => s.startsWith(`POST ${POST_PATH} `));
+    console.log(`# the stop's answer lost, at the header ${header}: that pass ${lost.kind}; its requests ${JSON.stringify(since(from))}; ${newLine.length} signed on the new line, ${posts.length} posted`);
+    expect(lost.kind).toBe('complete');
+    expect(newLine).toEqual([]);
+    expect(posts).toEqual([]);
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 200 drop']);
     await maker.pass();
     await maker.pass();
@@ -190,43 +230,50 @@ describe('never two numbers up at once', () => {
     ]);
   });
 
-  it('a post refused EXPIRED: recorded, the side empty; not signed again from the same header, and signed again from a newer one', async () => {
+  it("a post answered EXPIRED, by a made-up answer in the courier's shape with the chain not advanced: recorded, the side empty; at the same header, the price changed so that each order has another hash, nothing signed or posted on that side; signed again from a newer one", async () => {
     const { game } = await quotedGame();
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
     const firstEvent = mr.events(maker).length;
+    const from = mr.courier.seen.length;
+    const answer = await expiredAnswer();
     await mr.serve(game.key, { spread: MOVED });
-    mr.courier.once('POST', '/v1/orders', { hold: held });
-    const pass = maker.pass();
-    for (let i = 0; i < 200 && !eventsSince(firstEvent).some((e) => e.kind === 'quoteSigned'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await mr.rig.increaseTime(PAST_LIFE);
-    release();
-    await pass;
-    const lines = eventsSince(firstEvent);
-    const signed = lines.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
-    const refused = lines.filter((e) => e.kind === 'postAnswer' && e.code === 'EXPIRED');
-    expect(refused.length).toBeGreaterThanOrEqual(1);
-    const refusedHashes = new Set(refused.map((e) => String(e.orderHash)));
-    const refusedSides = signed.filter((e) => refusedHashes.has(String(e.orderHash))).map((e) => (e.order as { positionType: number }).positionType);
-    expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread).filter((q) => refusedSides.includes(q[1]))).toEqual([]);
-    const h = BigInt((signed[0]?.H as { number: string }).number);
+    for (let i = 0; i < EXPIRED_ANSWERS; i++) mr.courier.once('POST', POST_PATH, { answer });
+    try {
+      await maker.pass();
+      const lines = eventsSince(firstEvent);
+      const signed = lines.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
+      const refused = lines.filter((e) => e.kind === 'postAnswer' && e.code === 'EXPIRED');
+      expect(refused.length).toBeGreaterThanOrEqual(1);
+      const refusedHashes = new Set(refused.map((e) => String(e.orderHash)));
+      const refusedSides = signed.filter((e) => refusedHashes.has(String(e.orderHash))).map((e) => (e.order as { positionType: number }).positionType);
+      expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread).filter((q) => refusedSides.includes(q[1]))).toEqual([]);
+      const h = BigInt((signed[0]?.H as { number: string }).number);
 
-    mr.holdNodeAt(h);
-    onTestFailed(() => mr.holdNodeAt(null));
-    const atSame = mr.events(maker).length;
-    await maker.pass();
-    mr.holdNodeAt(null);
-    const again = eventsSince(atSame).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString() && refusedSides.includes((e.order as { positionType: number }).positionType));
-    expect(again).toEqual([]);
+      mr.holdNodeAt(h);
+      await mr.serve(game.key, { spread: REPRICED });
+      const atSame = mr.events(maker).length;
+      const seenAtSame = mr.courier.seen.length;
+      const same = await maker.pass();
+      mr.holdNodeAt(null);
+      const again = signedOn(eventsSince(atSame), game, refusedSides);
+      const postedAgain = postsOn(seenAtSame, game, refusedSides);
+      console.log(`# refused at the header ${h} on sides ${JSON.stringify(refusedSides)}, its requests ${JSON.stringify(since(from).slice(0, seenAtSame - from))}; the pass held at ${h} with the price changed: ${same.kind}, ${again.length} signed and ${postedAgain.length} posted on those sides`);
+      expect(same.kind).toBe('complete');
+      expect(again).toEqual([]);
+      expect(postedAgain).toEqual([]);
 
-    const atNewer = mr.events(maker).length;
-    await maker.pass();
-    const resigned = eventsSince(atNewer).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString() && refusedSides.includes((e.order as { positionType: number }).positionType));
-    expect(resigned.length).toBe(refusedSides.length);
-    expect(BigInt((resigned[0]?.H as { number: string }).number)).toBeGreaterThan(h);
+      await mr.rig.mine(1);
+      const atNewer = mr.events(maker).length;
+      await maker.pass();
+      const resigned = signedOn(eventsSince(atNewer), game, refusedSides);
+      expect(resigned.length).toBe(refusedSides.length);
+      expect(BigInt((resigned[0]?.H as { number: string }).number)).toBeGreaterThan(h);
+      const tickOf = (es: EventLine[], side: number): number[] => es.filter((e) => (e.order as { positionType: number }).positionType === side).map((e) => (e.order as { oddsTick: number }).oddsTick);
+      for (const side of refusedSides) expect(tickOf(resigned, side)).not.toEqual(tickOf(signed, side));
+      expect(BigInt(String(resigned[0]?.courierBlock))).toBeLessThanOrEqual(h);
+    } finally {
+      mr.holdNodeAt(null);
+      await spendAnswers(from, EXPIRED_ANSWERS);
+    }
   });
 
   it('the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side', async () => {

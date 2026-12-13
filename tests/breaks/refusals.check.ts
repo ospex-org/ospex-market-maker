@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
+import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine, rowLines } from './manifest.js';
 import type { Identity, Manifest, Receipt, RowResult, Totals } from './manifest.js';
-import { equalsBaseline, FAULT, framesOf, greenFaults, observePlanted, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
+import { CLASSES, CREDITED, equalsBaseline, FAULT, firstFailure, firstFailureShown, framesOf, greenFaults, observePlanted, RED_ELSEWHERE, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
 import type { CaseSeen, Declared, Ending, Expected, Failure, ModuleSeen, Report, Row, SuiteSeen } from './observe.js';
 import { FIXTURES_DIR, REPORT_VARIABLE, REPORTER_FILE, VITEST_BIN } from './reporter.js';
 
@@ -25,6 +25,10 @@ const WITNESS: Failure = { file: FILE, test: CASE, error: ASSERTION, frames: [AT
 const PAPERS = 'tests/breaks';
 const HOOK = { file: FILE, error: 'Error', frames: ['src/records/index.ts:102', AT] };
 const FIXTURE_RUN_LIMIT_MS = 60_000;
+const N1_10_FILE = 'src/locks/locks.test.ts';
+const N1_10_CASE = 'the account lock > recovery after a kill, 2 starts released together at the link: exactly one enters, every other names the winner';
+const AT_ITS_ASSERTION: Failure = { file: N1_10_FILE, test: N1_10_CASE, error: ASSERTION, frames: [`${N1_10_FILE}:153`] };
+const AT_ITS_TIME_LIMIT: Failure = { file: N1_10_FILE, test: N1_10_CASE, error: 'Error', frames: [`${N1_10_FILE}:138`] };
 
 function passed(name: string): CaseSeen {
   return { name, mode: 'run', fails: false, state: 'passed', errors: [] };
@@ -45,7 +49,17 @@ function row(change: Partial<Row> = {}): Row {
 const NONE: Declared = { specError: null, allowedHook: null };
 
 function line(id: string, rowClass: Expected['rowClass'], change: Partial<Expected> = {}): Expected {
-  return { id, rowClass, first: null, ...NONE, ...change };
+  return { id, rowClass, first: [], ...NONE, ...change };
+}
+
+function lineOf(rowClass: string, first: unknown): string {
+  return JSON.stringify({ rows: [{ id: 'N1-10', class: rowClass, first }] });
+}
+
+const TWO_WAYS = lineOf(RED_ELSEWHERE, [AT_ITS_ASSERTION, AT_ITS_TIME_LIMIT]);
+
+function n110Result(first: Failure | null, rowClass: RowResult['rowClass'] = RED_ELSEWHERE): RowResult {
+  return { id: 'N1-10', rowClass, first, credited: false, faults: [] };
 }
 
 function hookRun(file: string, frames: string[], cases: CaseSeen[]): ModuleSeen {
@@ -296,19 +310,86 @@ describe('the reporter, on real runs of made-up test files', () => {
 });
 
 describe('the baseline', () => {
-  const expected = (rowClass: Expected['rowClass'], first: Failure | null = null): Expected => line('R1', rowClass, { first });
+  const expected = (rowClass: Expected['rowClass'], first: Failure[] = []): Expected => line('R1', rowClass, { first });
 
   it('is equal when the class is, and for a red elsewhere its first failed case', () => {
     expect(equalsBaseline('red', null, expected('red'))).toBe(true);
-    expect(equalsBaseline('red-elsewhere', WITNESS, expected('red-elsewhere', WITNESS))).toBe(true);
+    expect(equalsBaseline('red-elsewhere', WITNESS, expected('red-elsewhere', [WITNESS]))).toBe(true);
   });
 
   it('differs in either direction, and on another first failure', () => {
     expect(equalsBaseline('red', null, expected('survived'))).toBe(false);
     expect(equalsBaseline('survived', null, expected('red'))).toBe(false);
-    expect(equalsBaseline('red-elsewhere', { ...WITNESS, frames: [CALLED] }, expected('red-elsewhere', WITNESS))).toBe(false);
+    expect(equalsBaseline('red-elsewhere', { ...WITNESS, frames: [CALLED] }, expected('red-elsewhere', [WITNESS]))).toBe(false);
     expect(equalsBaseline(null, null, expected('red'))).toBe(false);
     expect(equalsBaseline('red', null, undefined)).toBe(false);
+  });
+
+  it("reads a red elsewhere's two first failures, as the hosted runs recorded N1-10's, equal on each and differing on a third", () => {
+    const [twoWays] = baselineOf(TWO_WAYS);
+    expect(twoWays?.first).toEqual([AT_ITS_ASSERTION, AT_ITS_TIME_LIMIT]);
+    expect(equalsBaseline(RED_ELSEWHERE, AT_ITS_ASSERTION, twoWays)).toBe(true);
+    expect(equalsBaseline(RED_ELSEWHERE, AT_ITS_TIME_LIMIT, twoWays)).toBe(true);
+    const thirds: Failure[] = [
+      { ...AT_ITS_TIME_LIMIT, frames: AT_ITS_ASSERTION.frames },
+      { ...AT_ITS_ASSERTION, frames: AT_ITS_TIME_LIMIT.frames },
+      { ...AT_ITS_TIME_LIMIT, frames: [] },
+      { ...AT_ITS_ASSERTION, test: `the account lock > ${NEXT}` },
+    ];
+    for (const third of thirds) expect(equalsBaseline(RED_ELSEWHERE, third, twoWays)).toBe(false);
+    expect(equalsBaseline(RED_ELSEWHERE, null, twoWays)).toBe(false);
+    expect(equalsBaseline(CREDITED, null, twoWays)).toBe(false);
+  });
+
+  it('says on an equal line which of its first failures the row met, and nothing of it on a line with one', () => {
+    const [twoWays] = baselineOf(TWO_WAYS);
+    const [one] = baselineOf(lineOf(RED_ELSEWHERE, AT_ITS_ASSERTION));
+    const said = (first: Failure, met: string): string => `ROW N1-10 expected red-elsewhere observed red-elsewhere credited no equal${met} first ${N1_10_FILE} > ${N1_10_CASE} ${first.error} at ${first.frames.join(' < ')}`;
+    expect(rowLine(n110Result(AT_ITS_ASSERTION), twoWays)).toEqual({ line: said(AT_ITS_ASSERTION, ' (first failure 1 of 2)'), holds: true, equal: true, credited: false });
+    expect(rowLine(n110Result(AT_ITS_TIME_LIMIT), twoWays)).toEqual({ line: said(AT_ITS_TIME_LIMIT, ' (first failure 2 of 2)'), holds: true, equal: true, credited: false });
+    expect(rowLine(n110Result(AT_ITS_ASSERTION), one)).toEqual({ line: said(AT_ITS_ASSERTION, ''), holds: true, equal: true, credited: false });
+    expect(rowLine(n110Result(AT_ITS_TIME_LIMIT), one)).toMatchObject({ holds: false, equal: false, credited: false });
+  });
+
+  it.each(CLASSES.filter((rowClass) => rowClass !== RED_ELSEWHERE))('refuses more than one first failure on a line of class %s: credit is one assertion', (rowClass) => {
+    expect(() => baselineOf(lineOf(rowClass, [AT_ITS_ASSERTION, AT_ITS_TIME_LIMIT]))).toThrow('N1-10: more than one first failure goes with red elsewhere alone: credit is one assertion');
+  });
+
+  it('refuses a list of fewer than two first failures, and reads one written as itself', () => {
+    for (const short of [[AT_ITS_ASSERTION], []]) expect(() => baselineOf(lineOf(RED_ELSEWHERE, short))).toThrow('N1-10: a list of first failures holds two or more; one is written as itself');
+    expect(baselineOf(lineOf(RED_ELSEWHERE, AT_ITS_ASSERTION))[0]?.first).toEqual([AT_ITS_ASSERTION]);
+  });
+});
+
+describe("a part's lines for a row", () => {
+  const MESSAGE = 'a made-up message\nover two lines';
+  const timedOut = (message: string): Report => report([failed(N1_10_CASE, 'Error', AT_ITS_TIME_LIMIT.frames, message), passed(NEXT)], N1_10_FILE);
+  const [one] = baselineOf(lineOf(RED_ELSEWHERE, AT_ITS_ASSERTION));
+  const [twoWays] = baselineOf(TWO_WAYS);
+
+  it('takes the planted first failure whole, its message too, and compares it by the baseline fields alone', () => {
+    expect(firstFailureShown(timedOut(MESSAGE), [N1_10_FILE])).toEqual({ ...AT_ITS_TIME_LIMIT, message: MESSAGE });
+    expect(firstFailure(timedOut(MESSAGE), [N1_10_FILE])).toEqual(AT_ITS_TIME_LIMIT);
+    expect(firstFailure(timedOut('another made-up message'), [N1_10_FILE])).toEqual(AT_ITS_TIME_LIMIT);
+    expect(firstFailureShown(GREEN_REPORT, [FILE])).toBeNull();
+  });
+
+  it("prints a differing row's planted first failure whole: its case, its error's name and message, and its frames", () => {
+    const lines = rowLines(n110Result(AT_ITS_TIME_LIMIT), one, firstFailureShown(timedOut(MESSAGE), [N1_10_FILE]));
+    expect(lines).toEqual([
+      rowLine(n110Result(AT_ITS_TIME_LIMIT), one).line,
+      `PLANTED FIRST N1-10 {"file":"${N1_10_FILE}","test":"${N1_10_CASE}","error":"Error","message":"a made-up message\\nover two lines","frames":["${N1_10_FILE}:138"]}`,
+    ]);
+    expect(lines[0]).toContain(' DIFFERS first ');
+  });
+
+  it('prints that no failed case was reported when a differing row has none', () => {
+    expect(rowLines(n110Result(null, 'survived'), one, null)).toEqual([rowLine(n110Result(null, 'survived'), one).line, 'PLANTED FIRST N1-10 none: no failed case was reported']);
+  });
+
+  it('prints only the line of a row that holds, whatever its message', () => {
+    expect(rowLines(n110Result(AT_ITS_TIME_LIMIT), twoWays, firstFailureShown(timedOut(MESSAGE), [N1_10_FILE]))).toEqual([rowLine(n110Result(AT_ITS_TIME_LIMIT), twoWays).line]);
+    expect(rowLines(n110Result(AT_ITS_ASSERTION), one, { ...AT_ITS_ASSERTION, message: MESSAGE })).toEqual([rowLine(n110Result(AT_ITS_ASSERTION), one).line]);
   });
 });
 
@@ -361,13 +442,13 @@ describe("the battery's committed files", () => {
     const witnessed: Manifest = { ...manifest, rows: [{ ...first, witnesses: [{ ...WITNESS, file: first.tests[0] ?? FILE }] }, ...manifest.rows.slice(1)] };
     const faultsWith = (change: Partial<Expected>, rows: Manifest = witnessed): string[] => baselineFaults(expected.map((item, index) => (index === at ? { ...item, ...change } : item)), rows);
     const own = first.tests[0] ?? FILE;
-    expect(faultsWith({ rowClass: 'red', first: null, specError: null, allowedHook: null })).toEqual([]);
-    expect(faultsWith({ rowClass: 'spec-error', first: null, specError: { first: { ...WITNESS, file: own } }, allowedHook: null })).toEqual([]);
-    expect(faultsWith({ rowClass: 'red', first: null, specError: { first: { ...WITNESS, file: own } }, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
-    expect(faultsWith({ rowClass: 'spec-error', first: null, specError: null, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
-    expect(faultsWith({ rowClass: 'spec-error', first: null, specError: { hook: { ...HOOK, file: 'tests/rig/none.rig.ts' } }, allowedHook: null }).some((fault) => fault.includes('outside its tests'))).toBe(true);
-    expect(faultsWith({ rowClass: 'survived', first: null, specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('an allowed hook goes with red alone'))).toBe(true);
-    expect(faultsWith({ rowClass: 'red', first: null, specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('not in another file'))).toBe(true);
+    expect(faultsWith({ rowClass: 'red', first: [], specError: null, allowedHook: null })).toEqual([]);
+    expect(faultsWith({ rowClass: 'spec-error', first: [], specError: { first: { ...WITNESS, file: own } }, allowedHook: null })).toEqual([]);
+    expect(faultsWith({ rowClass: 'red', first: [], specError: { first: { ...WITNESS, file: own } }, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
+    expect(faultsWith({ rowClass: 'spec-error', first: [], specError: null, allowedHook: null }).some((fault) => fault.includes('a declared diagnostic goes with a spec error alone'))).toBe(true);
+    expect(faultsWith({ rowClass: 'spec-error', first: [], specError: { hook: { ...HOOK, file: 'tests/rig/none.rig.ts' } }, allowedHook: null }).some((fault) => fault.includes('outside its tests'))).toBe(true);
+    expect(faultsWith({ rowClass: 'survived', first: [], specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('an allowed hook goes with red alone'))).toBe(true);
+    expect(faultsWith({ rowClass: 'red', first: [], specError: null, allowedHook: { ...HOOK, file: own, skipped: 1 } }).some((fault) => fault.includes('not in another file'))).toBe(true);
   });
 
   it('refuse a renamed, repeated or excluded id, a witness outside its tests, and a part that drops or repeats a row', () => {
@@ -388,7 +469,7 @@ describe('the collector', () => {
   const identity: Identity = { commit: 'c', tree: 't', manifest: 'm', baseline: 'b', parts: 'p', runner: 'r', run: '1', attempt: '1' };
   const rows = [row({ id: 'A' }), row({ id: 'B', witnesses: [] }), row({ id: 'C', witnesses: [] })];
   const manifest: Manifest = { ids: ['A', 'B', 'C', 'N'], rows, notRun: [{ id: 'N', reason: 'no case' }], excluded: [] };
-  const expected: Expected[] = [line('A', 'red'), line('B', 'red-elsewhere', { first: WITNESS }), line('C', 'survived'), line('N', 'not-run')];
+  const expected: Expected[] = [line('A', 'red'), line('B', 'red-elsewhere', { first: [WITNESS] }), line('C', 'survived'), line('N', 'not-run')];
   const parts = [['A', 'B'], ['C']];
   const result = (id: string, change: Partial<RowResult> = {}): RowResult => ({ id, rowClass: 'survived', first: null, credited: false, faults: [], ...change });
   const receipts = (): Receipt[] => [

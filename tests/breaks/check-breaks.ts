@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine } from './manifest.js';
+import { applyPlants, baselineFaults, baselineOf, collect, differingFiles, manifestFaults, manifestOf, partsFaults, partsOf, receiptOf, rowLine, rowLines } from './manifest.js';
 import type { Identity, Manifest, Receipt, RowResult } from './manifest.js';
-import { caseIds, FAULT, greenFaults, observePlanted, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
-import type { Config, Declared, Ending, Expected, Report, Row } from './observe.js';
+import { caseIds, FAULT, firstFailureShown, greenFaults, observePlanted, reportOf, sha256, typecheckErrors, typecheckFaults } from './observe.js';
+import type { Config, Declared, Ending, Expected, FailureShown, Report, Row } from './observe.js';
 import { BREAKS_DIR, REPORT_VARIABLE, REPORTER_FILE, VITEST_BIN } from './reporter.js';
 
 const MANIFEST_FILE = `${BREAKS_DIR}/manifest.json`;
@@ -249,14 +249,14 @@ function plantFile(tree: string, id: string, site: number, suffix: string): stri
   return join(tree, PLANTS_DIR, `${id}.${site}.${suffix}`);
 }
 
-async function runRow(row: Row, declared: Declared, tree: string, logs: string): Promise<{ result: RowResult; detail: Record<string, unknown> }> {
+async function runRow(row: Row, declared: Declared, tree: string, logs: string): Promise<{ result: RowResult; detail: Record<string, unknown>; shown: FailureShown | null }> {
   const log = (phase: string): string => join(logs, `${row.id}.${phase}.log`);
   const targets = [...new Set(row.sites.map((site) => site.target))];
   const committed = new Map(targets.map((target) => [target, readFileSync(join(tree, target))]));
   const plants = row.sites.map((site, at) => ({ site, before: readFileSync(plantFile(tree, row.id, at + 1, BEFORE_SUFFIX)), after: readFileSync(plantFile(tree, row.id, at + 1, AFTER_SUFFIX)) }));
   const applied = applyPlants(committed, plants);
   const detail: Record<string, unknown> = { id: row.id, targets: Object.fromEntries([...committed].map(([target, bytes]) => [target, sha256(bytes)])) };
-  const invalid = (faults: string[]): { result: RowResult; detail: Record<string, unknown> } => ({ result: { id: row.id, rowClass: null, first: null, credited: false, faults }, detail: { ...detail, faults } });
+  const invalid = (faults: string[]): { result: RowResult; detail: Record<string, unknown>; shown: null } => ({ result: { id: row.id, rowClass: null, first: null, credited: false, faults }, detail: { ...detail, faults }, shown: null });
   if (applied.faults.length > 0) return invalid(applied.faults);
   const args = [...CONFIG_ARGS[row.config], ...row.tests];
   const own = await runVitest(args, tree, log('own'));
@@ -305,6 +305,7 @@ async function runRow(row: Row, declared: Declared, tree: string, logs: string):
       restoredExactly: notRestored.length === 0,
       faults,
     },
+    shown: planted.report === null ? null : firstFailureShown(planted.report, row.tests),
   };
 }
 
@@ -377,10 +378,10 @@ async function runRows(options: Options, repo: string, commit: string, tree: str
   for (const row of rows) {
     if (interrupted !== null) break;
     const expected = battery.expected.find((item) => item.id === row.id);
-    const { result, detail } = await runRow(row, expected ?? UNDECLARED, tree, logs);
+    const { result, detail, shown } = await runRow(row, expected ?? UNDECLARED, tree, logs);
     results.push(result);
     say(`DETAIL ${JSON.stringify({ ...detail, expected: expected ?? null })}`);
-    say(rowLine(result, expected).line);
+    for (const line of rowLines(result, expected, shown)) say(line);
   }
   return battery;
 }

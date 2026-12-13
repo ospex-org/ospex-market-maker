@@ -1,5 +1,5 @@
-import { CLASSES, CONFIGS, CREDITED, duplicates, equalsBaseline, FAULT, idsSha256, sha256 } from './observe.js';
-import type { Config, Diagnostic, Expected, Failure, HookFailure, Row, RowClass, Site } from './observe.js';
+import { CLASSES, CONFIGS, CREDITED, duplicates, equalsBaseline, FAULT, firstMet, idsSha256, RED_ELSEWHERE, sha256 } from './observe.js';
+import type { Config, Diagnostic, Expected, Failure, FailureShown, HookFailure, Row, RowClass, Site } from './observe.js';
 import { fields, list, parsed, text, texts, whole } from './shape.js';
 
 /** The census of the manifest's 78 ids, in its order: a row added, dropped, renamed or moved changes it. */
@@ -8,6 +8,7 @@ export const MANIFEST_IDS_SHA256 = '903b870d004d3672083e4055453c94a3a5def16354c0
 const UNIT_TEST = /\.test\.ts$/;
 const RIG_TEST = /^tests\/rig\/[^/]+\.rig\.ts$/;
 const SUCCESS = 'success';
+const FEWEST_LISTED_FIRSTS = 2;
 
 export interface NotRun {
   id: string;
@@ -53,6 +54,14 @@ function classOf(value: unknown, what: string): RowClass {
   const rowClass = CLASSES.find((name) => name === value);
   if (rowClass === undefined) throw new Error(`${what}: not one of ${CLASSES.join(', ')}`);
   return rowClass;
+}
+
+function firstsOf(value: unknown, rowClass: RowClass, id: string): Failure[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return [failureOf(value, `${id}: first`)];
+  if (value.length < FEWEST_LISTED_FIRSTS) throw new Error(`${id}: a list of first failures holds two or more; one is written as itself`);
+  if (rowClass !== RED_ELSEWHERE) throw new Error(`${id}: more than one first failure goes with red elsewhere alone: credit is one assertion`);
+  return value.map((item, at) => failureOf(item, `${id}: first ${at + 1}`));
 }
 
 function siteOf(value: unknown, what: string): Site {
@@ -108,15 +117,19 @@ export function manifestFaults(manifest: Manifest): string[] {
   return faults;
 }
 
-/** The baseline read from its JSON. */
+/**
+ * The baseline read from its JSON. A line's first failure is written as itself, or as a list of two or more where its
+ * row's case fails in more than one way; the reader refuses such a list on any class but red elsewhere.
+ */
 export function baselineOf(json: string): Expected[] {
   return list(parsed(json, 'baseline').get('rows'), 'baseline: rows').map((value, at) => {
     const item = fields(value, `baseline: row ${at}`);
     const id = text(item.get('id'), `baseline: row ${at}: id`);
+    const rowClass = classOf(item.get('class'), `${id}: class`);
     return {
       id,
-      rowClass: classOf(item.get('class'), `${id}: class`),
-      first: item.has('first') ? failureOf(item.get('first'), `${id}: first`) : null,
+      rowClass,
+      first: firstsOf(item.get('first'), rowClass, id),
       specError: diagnosticOf(item.get('specError'), `${id}: specError`),
       allowedHook: item.has('allowedHook') ? { ...hookOf(item.get('allowedHook'), `${id}: allowedHook`), skipped: whole(fields(item.get('allowedHook'), `${id}: allowedHook`).get('skipped'), `${id}: allowedHook: skipped`) } : null,
     };
@@ -136,7 +149,7 @@ export function baselineFaults(expected: Expected[], manifest: Manifest): string
     const row = manifest.rows.find((entry) => entry.id === item.id);
     const notRun = manifest.notRun.some((entry) => entry.id === item.id);
     if (notRun !== (item.rowClass === 'not-run')) faults.push(`${item.id}: not run in one and not the other`);
-    if ((item.rowClass === 'red-elsewhere') !== (item.first !== null)) faults.push(`${item.id}: a first failure goes with red elsewhere alone`);
+    if ((item.rowClass === RED_ELSEWHERE) !== (item.first.length > 0)) faults.push(`${item.id}: a first failure goes with red elsewhere alone`);
     if ((item.rowClass === 'spec-error') !== (item.specError !== null)) faults.push(`${item.id}: a declared diagnostic goes with a spec error alone`);
     if (item.allowedHook !== null && item.rowClass !== CREDITED) faults.push(`${item.id}: an allowed hook goes with red alone`);
     if (row === undefined) continue;
@@ -265,15 +278,29 @@ export function receiptOf(json: string, what: string): Receipt {
   return { identity: identityOf(top.get('identity'), `${what}: identity`), part: whole(top.get('part'), `${what}: part`), rows, partFaults: texts(top.get('partFaults'), `${what}: partFaults`) };
 }
 
-/** A row's line and whether it holds: valid, credited only when red, and equal to its baseline. */
+/**
+ * A row's line and whether it holds: valid, credited only when red, and equal to its baseline. An equal line whose
+ * baseline names more than one first failure says which one the row met.
+ */
 export function rowLine(result: RowResult, expected: Expected | undefined): { line: string; holds: boolean; equal: boolean; credited: boolean } {
   const equal = equalsBaseline(result.rowClass, result.first, expected);
   const credited = result.faults.length === 0 && result.rowClass === CREDITED;
   const holds = equal && result.faults.length === 0 && credited === result.credited;
   const observed = result.rowClass ?? 'INVALID';
+  const met = equal && expected !== undefined && expected.first.length >= FEWEST_LISTED_FIRSTS ?` (first failure ${firstMet(result.first, expected)} of ${expected.first.length})` : '';
   const first = result.rowClass === 'red-elsewhere' && result.first !== null ? ` first ${result.first.file} > ${result.first.test} ${result.first.error} at ${result.first.frames.join(' < ')}` : '';
   const faults = result.faults.length === 0 ? '' : ` faults ${JSON.stringify(result.faults)}`;
-  return { line: `ROW ${result.id} expected ${expected?.rowClass ?? 'NONE'} observed ${observed} credited ${credited ? 'yes' : 'no'} ${equal ? 'equal' : 'DIFFERS'}${first}${faults}`, holds, equal, credited };
+  return { line: `ROW ${result.id} expected ${expected?.rowClass ?? 'NONE'} observed ${observed} credited ${credited ? 'yes' : 'no'} ${equal ? 'equal' : 'DIFFERS'}${met}${first}${faults}`, holds, equal, credited };
+}
+
+/**
+ * What a part prints for a row: its line, and when the row does not hold, its planted run's first failed case whole,
+ * by its case, its error's name and message, and its frames. The message is printed and never compared.
+ */
+export function rowLines(result: RowResult, expected: Expected | undefined, shown: FailureShown | null): string[] {
+  const line = rowLine(result, expected);
+  if (line.holds) return [line.line];
+  return [line.line, `PLANTED FIRST ${result.id} ${shown === null ? 'none: no failed case was reported' : JSON.stringify(shown)}`];
 }
 
 export interface Totals {

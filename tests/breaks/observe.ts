@@ -7,6 +7,8 @@ import { fields, flag, list, parsed, text } from './shape.js';
 export const CLASSES = ['red', 'red-elsewhere', 'survived', 'spec-error', 'not-run'] as const;
 export type RowClass = (typeof CLASSES)[number];
 export const CREDITED: RowClass = 'red';
+/** The class of a row caught first at another assertion, case or file: the one class whose baseline line names first failures. */
+export const RED_ELSEWHERE: RowClass = 'red-elsewhere';
 
 /** The configs a row's covering command runs under: the unit config or the rig config. */
 export const CONFIGS = ['unit', 'rig'] as const;
@@ -145,11 +147,15 @@ export interface Declared {
   allowedHook: AllowedHook | null;
 }
 
-/** A baseline line: the class the row has today, for a red elsewhere the first failed case it shows, and its declared exception. */
+/**
+ * A baseline line: the class the row has today, its declared exception, and for a red elsewhere the first failed case it
+ * shows. A red elsewhere whose case fails in more than one way under its fault names each of them, and none for any
+ * other class.
+ */
 export interface Expected extends Declared {
   id: string;
   rowClass: RowClass;
-  first: Failure | null;
+  first: Failure[];
 }
 
 /** The planted phase as classified: its class (null when the run is not valid), its faults, and what it showed. */
@@ -356,17 +362,28 @@ export function greenFaults(phase: string, ending: Ending, report: Report | null
   return faults;
 }
 
-/** The first failed case in the row's file order, then its file's order of cases, with its first error. */
-export function firstFailure(report: Report, files: string[]): Failure | null {
+/** A failed case's first error as a row that differs prints it: the fields a baseline compares, and its message, which is never compared. */
+export interface FailureShown extends Failure {
+  message: string;
+}
+
+/** The first failed case in the row's file order, then its file's order of cases, with its first error whole. */
+export function firstFailureShown(report: Report, files: string[]): FailureShown | null {
   for (const file of files) {
     for (const module of report.modules.filter((item) => item.file === file)) {
       for (const item of module.cases) {
         const error = item.errors[0];
-        if (item.state === FAILED) return { file, test: item.name, error: error?.name ?? '', frames: error?.frames ?? [] };
+        if (item.state === FAILED) return { file, test: item.name, error: error?.name ?? '', message: error?.message ?? '', frames: error?.frames ?? [] };
       }
     }
   }
   return null;
+}
+
+/** The first failed case in the row's file order, then its file's order of cases, with its first error by the fields a baseline compares. */
+export function firstFailure(report: Report, files: string[]): Failure | null {
+  const shown = firstFailureShown(report, files);
+  return shown === null ? null : { file: shown.file, test: shown.test, error: shown.error, frames: shown.frames };
 }
 
 /** Whether a required witness is in the report: its case failed, and that case's first error has the witness's name and frames. */
@@ -416,9 +433,16 @@ export function observePlanted(row: Row, declared: Declared, ending: Ending, rep
   return { rowClass: 'red-elsewhere', faults, found, first };
 }
 
-/** Whether an observed class and first failure equal the baseline: the class, and for a red elsewhere its first failed case. */
+/** Which of its baseline line's first failures an observed first failure is, counted from 1, or null when it is none of them. */
+export function firstMet(first: Failure | null, expected: Expected | undefined): number | null {
+  if (first === null || expected === undefined) return null;
+  const at = expected.first.findIndex((item) => sameFailure(first, item));
+  return at === -1 ? null : at + 1;
+}
+
+/** Whether an observed class and first failure equal the baseline: the class, and for a red elsewhere one of its first failed cases. */
 export function equalsBaseline(rowClass: RowClass | null, first: Failure | null, expected: Expected | undefined): boolean {
   if (expected === undefined || rowClass === null || rowClass !== expected.rowClass) return false;
-  if (rowClass !== 'red-elsewhere') return true;
-  return first !== null && expected.first !== null && sameFailure(first, expected.first);
+  if (rowClass !== RED_ELSEWHERE) return true;
+  return firstMet(first, expected) !== null;
 }

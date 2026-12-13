@@ -759,3 +759,82 @@ describe('an ended game: its fills settled once', () => {
     expect(r.inputs.map((i) => i.settling)).toEqual([[], [], []]);
   });
 });
+
+/** The staleness ceiling these cases set, in seconds. */
+const CEILING_SECONDS = 120;
+const CEILING = BigInt(CEILING_SECONDS);
+/** The account's version at H ahead of its version at the final tip: the pass reads the feed's number and signs nothing. */
+const VERSION_NOT_FINAL = { versionAtH: 1n, versionAtFinalTip: 0n };
+const VERSION_FINAL = { versionAtH: 0n, versionAtFinalTip: 0n };
+/** The spread's market, as the staleness hold names it. */
+const STALE_KEY = `${GAME}:spread`;
+
+/**
+ * A rig with the staleness ceiling set, every event kept with its payload, and a switch for the feed: switched off,
+ * the read phase brings no new number, so the number the pass keeps is as old as the clock has moved since its read.
+ */
+function staleRig(): { r: Rig; events: Array<Record<string, unknown>>; feed: (on: boolean) => void } {
+  const r = rig();
+  r.deps.settings = { ...r.deps.settings, stalenessCeilingSeconds: CEILING_SECONDS };
+  const events: Array<Record<string, unknown>> = [];
+  const write = r.deps.writer.write.bind(r.deps.writer);
+  r.deps.writer.write = (kind, payload = {}) => {
+    events.push({ kind, ...payload });
+    write(kind, payload);
+  };
+  const read = r.deps.read;
+  let reading = true;
+  r.deps.read = async (input, started) => {
+    const phase = await read(input, started);
+    return reading || phase.kind !== 'read' ? phase : { ...phase, result: { ...phase.result, odds: [] } };
+  };
+  return {
+    r,
+    events,
+    feed: (on) => {
+      reading = on;
+    },
+  };
+}
+
+/** The staleness holds among the events, each with its payload. */
+const staleHolds = (events: Array<Record<string, unknown>>): Array<Record<string, unknown>> => events.filter((e) => e.kind === 'held' && e.hold === 'stale');
+/** The age of the number each signature was made from, in seconds. */
+const signedAges = (events: Array<Record<string, unknown>>): unknown[] => events.filter((e) => e.kind === 'quoteSigned').map((e) => e.numberAgeSeconds);
+
+describe('a number at the staleness ceiling', () => {
+  it('exactly the ceiling old, 120 seconds: both sides signed and posted at that age, and no stale hold', async () => {
+    const { r, events, feed } = staleRig();
+    expect(await r.pass(VERSION_NOT_FINAL)).toMatchObject({ kind: 'complete', signed: 0 });
+    feed(false);
+    const equal = await r.pass({ H: 1001n, hTime: H_TIME + CEILING, ...VERSION_FINAL });
+    expect(equal).toMatchObject({ kind: 'complete', signed: 2, posted: 2 });
+    expect(signedAges(events)).toEqual([CEILING_SECONDS, CEILING_SECONDS]);
+    expect(staleHolds(events)).toEqual([]);
+  });
+
+  it('one second over the ceiling, 121 seconds: nothing signed or posted, and one held record for its market, with the age', async () => {
+    const { r, events, feed } = staleRig();
+    expect(await r.pass(VERSION_NOT_FINAL)).toMatchObject({ kind: 'complete', signed: 0 });
+    feed(false);
+    const over = await r.pass({ H: 1001n, hTime: H_TIME + CEILING + 1n, ...VERSION_FINAL });
+    expect(over).toMatchObject({ kind: 'complete', signed: 0, posted: 0 });
+    expect(r.posted).toEqual([]);
+    expect(staleHolds(events)).toEqual([{ kind: 'held', hold: 'stale', key: STALE_KEY, state: 'held', ageSeconds: CEILING_SECONDS + 1 }]);
+  });
+
+  it('one second over, then the number read again: both sides signed at the age of 0, and the hold released once', async () => {
+    const { r, events, feed } = staleRig();
+    expect(await r.pass(VERSION_NOT_FINAL)).toMatchObject({ kind: 'complete', signed: 0 });
+    feed(false);
+    expect(await r.pass({ H: 1001n, hTime: H_TIME + CEILING + 1n, ...VERSION_FINAL })).toMatchObject({ kind: 'complete', signed: 0 });
+    feed(true);
+    const under = await r.pass({ H: 1002n, hTime: H_TIME + CEILING + 2n });
+    expect(under).toMatchObject({ kind: 'complete', signed: 2, posted: 2 });
+    expect(signedAges(events)).toEqual([0, 0]);
+    expect(staleHolds(events)).toEqual([
+      { kind: 'held', hold: 'stale', key: STALE_KEY, state: 'held', ageSeconds: CEILING_SECONDS + 1 },
+      { kind: 'held', hold: 'stale', key: STALE_KEY, state: 'released' },
+    ]);
+  });
+});

@@ -5,13 +5,13 @@
 {"id": "N1-4", "class": "red-elsewhere", "first": {"file": "tests/rig/room.rig.ts", "test": "the room it signs > a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400", "error": "AssertionError", "frames": ["tests/rig/room.rig.ts:189"]}},
 {"id": "N1-5", "class": "survived"},
 {"id": "N1-6", "class": "red"},
-{"id": "N1-7", "class": "red-elsewhere", "first": {"file": "tests/rig/size.rig.ts", "test": "the size and the directional limit > eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks in a block above the final block frees nothing yet; final, it frees 9,984, and the next pass posts 9,900", "error": "AssertionError", "frames": ["tests/rig/size.rig.ts:71"]}},
+{"id": "N1-7", "class": "red"},
 {"id": "N1-8", "class": "red"},
 {"id": "N1-9", "class": "red"},
 {"id": "N1-10", "class": "red-elsewhere", "first": [{"file": "src/locks/locks.test.ts", "test": "the account lock > recovery after a kill, 2 starts released together at the link: exactly one enters, every other names the winner", "error": "AssertionError", "frames": ["src/locks/locks.test.ts:153"]}, {"file": "src/locks/locks.test.ts", "test": "the account lock > recovery after a kill, 2 starts released together at the link: exactly one enters, every other names the winner", "error": "Error", "frames": ["src/locks/locks.test.ts:138"]}]},
-{"id": "N1-11", "class": "survived"},
+{"id": "N1-11", "class": "red"},
 {"id": "N1-12", "class": "red"},
-{"id": "N1-13", "class": "red-elsewhere", "first": {"file": "tests/rig/size.rig.ts", "test": "a reorganised fill, on a rig of its own > H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, above H and without that fill: the pass incomplete, recorded, and no Bucks signature; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks", "error": "AssertionError", "frames": ["tests/rig/size.rig.ts:236"]}},
+{"id": "N1-13", "class": "red"},
 {"id": "N1-14", "class": "red"},
 {"id": "N1-15", "class": "not-run"},
 {"id": "N2-1", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:109"]}},
@@ -77,5 +77,5 @@
 {"id": "N7-3r", "class": "red"},
 {"id": "N9-2b", "class": "red"},
 {"id": "N1-5b", "class": "survived"},
-{"id": "N1-5c", "class": "survived", "provisional": "not yet observed"}
+{"id": "N1-5c", "class": "red"}
 ]}

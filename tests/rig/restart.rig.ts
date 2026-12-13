@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { packNonce, splitNonce } from '@ospex/rules';
-import { encodeFunctionData, getAddress, toFunctionSelector, toHex, type Abi, type Hex } from 'viem';
+import { encodeFunctionData, getAddress, toFunctionSelector, toHex, type Abi, type Address, type Hex } from 'viem';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, vi } from 'vitest';
 
 import { cancelAllInput } from '../../src/hand/build.js';
@@ -17,7 +17,7 @@ import { OWN_GRANT } from '../../src/loop/limits.js';
 import { loadState, type StoredReservation } from '../../src/state/v3/index.js';
 import { receiptOnceMined, type RawReceipt } from './chain.js';
 import type { RigAccount } from './courier.js';
-import { CENT, MOVED, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, MOVED, ORDERS_PATH, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
 const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
@@ -1052,5 +1052,293 @@ describe('a hand-off kept across a kill, on a rig of its own', () => {
     console.log(`# the pass that shows the Cross final: B signed ${JSON.stringify(signedOnSide(shown, game.gameId, 1).map(String))}`);
     expect(storedOf(b.orderHash)).toBeUndefined();
     expect(signedOnSide(shown, game.gameId, 1)).toEqual([[SPREAD_LINE, size - A_CENT_AT_204]]);
+  });
+});
+
+/** The courier's answer to a post it admits to the book. */
+const ADMITTED = 201;
+/** The moneyline's line: it has none. */
+const MONEYLINE_LINE = 0;
+/** A market's two sides, by their position types. */
+const BOTH_SIDES = [0, 1];
+/** A receipt's status when its transaction succeeded. */
+const SUCCEEDED = '0x1';
+/** The node's answer to a broadcast the test withholds. */
+const WITHHELD = { error: { code: -32000, message: 'withheld by the test' } };
+/** What the read phase finds of a receipt whose block is above the final tip. */
+const NOT_FINAL = { kind: 'notFinal' } as const;
+
+/** An order as the maker's quoteSigned line and the courier's post both carry it. */
+interface OrderSeen {
+  gameId: string;
+  scorer: string;
+  lineTicks: number;
+  positionType: number;
+  riskAmount: string;
+  nonce: string;
+}
+
+/** Whether an order is on a market's line: its scorer and its line. */
+const onLine = (o: OrderSeen, scorer: Address, lineTicks: number): boolean => getAddress(o.scorer) === getAddress(scorer) && Number(o.lineTicks) === lineTicks;
+
+/** The orders the maker signed for one game since event line `from`. */
+function signedSince(from: number, gameId: bigint): OrderSeen[] {
+  return since(from).flatMap((e) => (e.kind === 'quoteSigned' && (e.order as OrderSeen).gameId === gameId.toString() ? [e.order as OrderSeen] : []));
+}
+
+/** The orders posted to the courier from request `from` on, of one game where one is named, each with the courier's answer. */
+function postedSince(from: number, gameId?: bigint): Array<{ status: number; order: OrderSeen }> {
+  return mr.courier.seen.flatMap((s, i) => {
+    if (i < from || s.method !== 'POST' || s.path !== ORDERS_PATH) return [];
+    const order = (mr.courier.bodies[i] as { order: OrderSeen }).order;
+    return gameId === undefined || order.gameId === gameId.toString() ? [{ status: s.status, order }] : [];
+  });
+}
+
+/** The hold as the maker's state file holds it, read from the folder the maker runs on. */
+function savedHold(): unknown {
+  const loaded = loadState(maker.stateDir);
+  if (loaded.kind !== 'state') throw new Error(`the state in ${maker.stateDir} is ${loaded.kind}`);
+  return loaded.state.hold;
+}
+
+/** The hold saved with a reading: its id, and the reading as the judge's branch and reason. */
+const heldWith = (holdId: string, reading: EventLine | undefined): { id: string; lastRead: string } => ({ id: holdId, lastRead: `${String(reading?.branch)}: ${String(reading?.reason)}` });
+
+/**
+ * The seam between what the maker's node answered and the maker's own judge of the hold, a fixture at that boundary:
+ * each read phase is the maker's own, of the hash `readTx` in place of the operation's where one is given, and once it
+ * completes, the hand step's facts it returns take `facts`' fields before the pass judges them. No coherent node
+ * returns facts so changed. Returns the undo, which puts the maker's read phase back.
+ */
+function factsSeam(facts: { txHash?: Hex; finality?: typeof NOT_FINAL }, readTx?: Hex): () => void {
+  const deps = maker.deps;
+  const own = deps.read;
+  deps.read = async (input, started) => {
+    const phase = await own(readTx === undefined ? input : { ...input, holdTx: readTx }, started);
+    if (phase.kind !== 'read' || phase.result.handStep === null) return phase;
+    return { ...phase, result: { ...phase.result, handStep: { ...phase.result.handStep, ...facts } } };
+  };
+  return () => {
+    deps.read = own;
+  };
+}
+
+/**
+ * The maker's signer watched: at each signature it makes, the hold its state file holds at that moment. Returns what
+ * was seen and the undo, which puts the maker's signer back.
+ */
+function holdAtEachSignature(): { seen: unknown[]; undo: () => void } {
+  const deps = maker.deps;
+  const own = deps.signer;
+  const seen: unknown[] = [];
+  deps.signer = {
+    address: own.address,
+    signTypedData: (args) => {
+      seen.push(savedHold());
+      return own.signTypedData(args);
+    },
+  };
+  return {
+    seen,
+    undo: () => {
+      deps.signer = own;
+    },
+  };
+}
+
+/** Two passes that read the hold's own operation as it is: the hold ends once, and no signature is made before its end is saved. */
+async function releasedSaved(q1: QuoteOnBook): Promise<void> {
+  const watch = holdAtEachSignature();
+  try {
+    await maker.pass();
+    await maker.pass();
+  } finally {
+    watch.undo();
+  }
+  await releasedOnce(q1);
+  expect(watch.seen.length).toBeGreaterThan(0);
+  for (const hold of watch.seen) expect(hold).toBeNull();
+  expect(savedHold()).toBeNull();
+}
+
+/** A fresh spread game the maker quotes after a cancelAll C from Flow A's key; then the records lost, and a restart that holds. Returns q1 and C. */
+async function heldAfterC(): Promise<{ q1: QuoteOnBook; c: Hex }> {
+  const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+  await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+  const c = await latestTx();
+  await mr.rig.mine(1);
+  await maker.pass();
+  await maker.pass();
+  const q1 = (await ownQuotes([game])).find((q) => q.positionType === 0);
+  if (q1 === undefined) throw new Error('no q1 at the version C set');
+  expect(signedVersion(q1)).toBe(await versionNow());
+  await lose('ten-minutes');
+  await maker.pass();
+  return { q1, c };
+}
+
+describe('each guard seen alone, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_alone');
+    maker = await openReleased(mr, { life: 'ten-minutes' });
+  });
+  afterEach(() => {
+    mr.finalLag(0n);
+  });
+
+  it("a cancelAll from Flow A's key sets w above F, and a fresh game has room: held for the version, nothing signed or posted at w; once w is final, both sides signed at w at the full size and admitted", async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await mr.rig.mine(Number(ABOVE_F_LAG));
+    const v = await versionNow();
+    mr.finalLag(ABOVE_F_LAG);
+    await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.matching, mr.rig.abis.OspexMatching as Abi, 'cancelAll', [mr.account]);
+    const w = await versionNow();
+    expect(w).toBeGreaterThan(v);
+    const at = mr.events(maker).length;
+    const from = mr.courier.seen.length;
+    await maker.pass();
+    await maker.pass();
+    console.log(`# w above F: ${JSON.stringify(since(at).filter((e) => e.kind === 'held'))}`);
+    expect(signedSince(at, game.gameId)).toEqual([]);
+    expect(postedSince(from, game.gameId)).toEqual([]);
+    expect(since(at).filter((e) => e.kind === 'held' && e.hold === 'version')).toMatchObject([{ state: 'held', versionAtH: w.toString(), versionAtFinalTip: v.toString() }]);
+    mr.finalLag(0n);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const signed = signedSince(at, game.gameId);
+    expect(signed.map((o) => Number(o.positionType)).sort()).toEqual(BOTH_SIDES);
+    for (const o of signed) {
+      expect(splitNonce(BigInt(o.nonce)).version).toBe(w);
+      expect(BigInt(o.riskAmount)).toBe(maker.deps.settings.size);
+    }
+    const posted = postedSince(from, game.gameId);
+    expect(posted.map((p) => [Number(p.order.positionType), p.status]).sort()).toEqual(BOTH_SIDES.map((side) => [side, ADMITTED]));
+    for (const p of posted) {
+      expect(splitNonce(BigInt(p.order.nonce)).version).toBe(w);
+      expect(BigInt(p.order.riskAmount)).toBe(maker.deps.settings.size);
+    }
+  });
+
+  it("raiseFloor on a fresh spread line above H's time: that line held for its floor, nothing signed or posted on it while the moneyline is signed and admitted; a second under the floor, still nothing; at the floor, both sides signed numbered at the floor and admitted", async () => {
+    const { matching, spread, moneyline } = mr.rig.addresses;
+    const game = await mr.tiedGame({ odds: { total: null } });
+    const T = (await mr.rig.time()) + FLOOR_AHEAD;
+    await mr.rig.write(mr.rig.accounts.maker, matching, mr.rig.abis.OspexMatching as Abi, 'raiseFloor', [mr.account, game.gameId, spread, SPREAD_LINE, T]);
+    const onSpread = (o: OrderSeen): boolean => onLine(o, spread, SPREAD_LINE);
+    const at = mr.events(maker).length;
+    const from = mr.courier.seen.length;
+    await maker.pass();
+    console.log(`# under the floor: ${JSON.stringify(since(at).filter((e) => e.kind === 'held'))}`);
+    expect(signedSince(at, game.gameId).filter(onSpread)).toEqual([]);
+    expect(postedSince(from, game.gameId).filter((p) => onSpread(p.order))).toEqual([]);
+    const floors = since(at).filter((e) => e.kind === 'held' && e.hold === 'floor');
+    expect(floors).toMatchObject([{ state: 'held', floor: T.toString() }]);
+    expect(BigInt(String(floors[0]?.hTime))).toBeLessThan(T);
+    expect(signedSince(at, game.gameId).filter((o) => onLine(o, moneyline, MONEYLINE_LINE)).length).toBeGreaterThan(0);
+    expect(postedSince(from, game.gameId).filter((p) => onLine(p.order, moneyline, MONEYLINE_LINE) && p.status === ADMITTED).length).toBeGreaterThan(0);
+    await mr.rig.setNextBlockTime(T - 1n);
+    await mr.rig.mine(1);
+    expect(await mr.rig.time()).toBe(T - 1n);
+    await maker.pass();
+    expect(signedSince(at, game.gameId).filter(onSpread)).toEqual([]);
+    await mr.rig.setNextBlockTime(T);
+    await mr.rig.mine(1);
+    expect(await mr.rig.time()).toBe(T);
+    const atFloor = mr.courier.seen.length;
+    await maker.pass();
+    const signed = signedSince(at, game.gameId).filter(onSpread);
+    expect(signed.map((o) => Number(o.positionType)).sort()).toEqual(BOTH_SIDES);
+    for (const o of signed) expect(splitNonce(BigInt(o.nonce)).orderNumber).toBe(T);
+    const posted = postedSince(atFloor, game.gameId).filter((p) => onSpread(p.order));
+    expect(posted.map((p) => [Number(p.order.positionType), p.status]).sort()).toEqual(BOTH_SIDES.map((side) => [side, ADMITTED]));
+  });
+
+  it("a receipt not final with every version equal, a fixture at the read's boundary: the hand step's cancel succeeded and is final, and its block is given to the judge as above the final tip: still held, the hold and the operation as saved, nothing signed or posted; the same cut read as it is ends the hold once, saved before any signature", async () => {
+    const q1 = await lostQ1();
+    await lose('ten-minutes');
+    await maker.pass();
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
+    if (step.kind !== 'sent') return;
+    await mr.rig.mine(1);
+    const k = await blockOf(step.txHash);
+    const head = await mr.rig.rpc('eth_blockNumber', []);
+    const recorded = readOperation(maker.stateDir, step.holdId);
+    const from = mr.courier.seen.length;
+    const undo = factsSeam({ finality: NOT_FINAL });
+    let reading: EventLine | undefined;
+    try {
+      reading = await heldTwoPasses(step.holdId, recorded);
+    } finally {
+      undo();
+    }
+    console.log(`# the block given as above the final tip: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'notResolved', reason: `the receipt's block ${k} is above the final tip` });
+    expect(savedHold()).toEqual(heldWith(step.holdId, reading));
+    expect(postedSince(from)).toEqual([]);
+    expect(await mr.rig.rpc('eth_blockNumber', [])).toBe(head);
+    await releasedSaved(q1);
+  });
+
+  it("a transaction that is not the hold's own, a fixture at the read's boundary: operation B recorded and its broadcast withheld, and C a final cancelAll from Flow A's key at the version now final; B's facts given C's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B sent and final ends the hold once, saved before any signature", async () => {
+    const { q1, c } = await heldAfterC();
+    const withheld: string[] = [];
+    const release = intercepting(mr.node, (call) => {
+      if (call.method !== 'eth_sendRawTransaction') return undefined;
+      withheld.push(String(call.params[0]));
+      return WITHHELD;
+    });
+    const step = await mr.handStep(maker);
+    release();
+    expect(step).toMatchObject({ kind: 'sent', n: 1 });
+    if (step.kind !== 'sent') return;
+    expect(step.broadcast).not.toBe('accepted');
+    expect(withheld).toHaveLength(1);
+    const recorded = readOperation(maker.stateDir, step.holdId);
+    const from = mr.courier.seen.length;
+    const undo = factsSeam({ txHash: step.txHash }, c);
+    let reading: EventLine | undefined;
+    try {
+      reading = await heldTwoPasses(step.holdId, recorded);
+    } finally {
+      undo();
+    }
+    console.log(`# B's facts with C's transaction: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'reconcile', reason: `the transaction read is ${c}, not the operation's ${step.txHash}` });
+    expect(savedHold()).toEqual(heldWith(step.holdId, reading));
+    expect(postedSince(from)).toEqual([]);
+    await noSecondSend();
+    await mr.rig.rpc('eth_sendRawTransaction', [withheld[0]]);
+    await mr.rig.mine(1);
+    await releasedSaved(q1);
+  });
+
+  it("facts that are not the hold's own, a fixture at the read's boundary: operation B mined and final, and C a final cancelAll from Flow A's key before it; C's facts given B's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B's own facts end the hold once, saved before any signature", async () => {
+    const { q1, c } = await heldAfterC();
+    const step = await mr.handStep(maker);
+    expect(step).toMatchObject({ kind: 'sent', n: 1, broadcast: 'accepted' });
+    if (step.kind !== 'sent') return;
+    await mr.rig.mine(1);
+    expect(await statusOf(step.txHash)).toBe(SUCCEEDED);
+    const recorded = readOperation(maker.stateDir, step.holdId);
+    const from = mr.courier.seen.length;
+    const undo = factsSeam({ txHash: c });
+    let reading: EventLine | undefined;
+    try {
+      reading = await heldTwoPasses(step.holdId, recorded);
+    } finally {
+      undo();
+    }
+    console.log(`# C's facts with B's transaction: ${JSON.stringify(reading)}`);
+    expect(reading).toMatchObject({ branch: 'notResolved', reason: `operation 1's transaction ${step.txHash} was not read at this cut` });
+    expect(savedHold()).toEqual(heldWith(step.holdId, reading));
+    expect(postedSince(from)).toEqual([]);
+    const sends = rawSends();
+    expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'released', n: 1 });
+    expect(rawSends()).toBe(sends);
+    await releasedSaved(q1);
   });
 });

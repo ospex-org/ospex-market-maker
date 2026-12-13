@@ -243,6 +243,7 @@
   },
   {
    "id": "N1-10",
+   "note": "Under this fault its case fails in one of two ways, at its assertion or at its own time limit, and neither is credited. Its baseline line names both first failures, and the row is equal on either.",
    "config": "unit",
    "tests": [
     "src/locks/locks.test.ts"

@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:rig": "tsc -p tsconfig.rig.json && vitest run --config vitest.rig.config.ts",
+    "test:breaks": "tsx tests/breaks/check-breaks.ts",
     "lint": "eslint src",
     "dev": "tsx src/cli/index.ts",
     "mm": "node dist/cli/index.js",

@@ -1,0 +1,2 @@
+    this.#recordFills(r);
+    this.#settleGames(r);

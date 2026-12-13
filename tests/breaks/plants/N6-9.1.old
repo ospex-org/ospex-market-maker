@@ -1,0 +1,2 @@
+  const waiting = notFinal(facts.finality, a.block);
+  if (waiting !== null) return held('notResolved', n, waiting);

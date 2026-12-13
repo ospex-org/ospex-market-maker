@@ -1,0 +1,1 @@
+.reduce((sum, b) => sum + b.risk[0] + b.risk[1] + b.outstanding[0] + b.outstanding[1], 0n);

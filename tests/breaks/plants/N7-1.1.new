@@ -1,0 +1,1 @@
+        if (want.kind === 'resign' || !isAdmittedAtCap(trip, want.line, want.side)) continue;

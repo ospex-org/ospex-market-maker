@@ -1,0 +1,1 @@
+  if (recorded.kind !== 'made' && recorded.kind === 'made') return refuse('recordFailed',

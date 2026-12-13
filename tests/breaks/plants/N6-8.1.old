@@ -1,0 +1,1 @@
+  if (tx.hash.toLowerCase() !== txHash.toLowerCase()) return `the transaction read is ${tx.hash}, not the operation's ${txHash}`;

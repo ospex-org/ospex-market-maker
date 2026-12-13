@@ -1,0 +1,2 @@
+      runReport(settings.reportCommand, 'cap held', message, writer);
+      for (const s of this.res) if (s.state === 'live') this.#set(s.orderHash, { state: 'stopping' });

@@ -1,0 +1,1 @@
+  if (facts === null || facts.txHash.toLowerCase() !== operation.txHash.toLowerCase()) return held(

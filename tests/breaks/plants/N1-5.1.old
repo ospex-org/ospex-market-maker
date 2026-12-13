@@ -1,0 +1,2 @@
+/** One pass's work, on its own copy of the reservations, saved whole at each step that changes them. */
+class PassWork {

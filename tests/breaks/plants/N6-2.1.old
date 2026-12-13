@@ -1,0 +1,1 @@
+    for (const q of inventory.quotes) if (!held.has(lower(q.hash))) m.start.unknown.set(lower(q.hash), q.hash);

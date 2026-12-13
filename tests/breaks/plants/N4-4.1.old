@@ -1,0 +1,1 @@
+  return worst > book.held ? worst - book.held : 0n;

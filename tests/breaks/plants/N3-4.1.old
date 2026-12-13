@@ -1,0 +1,4 @@
+  if (reporters.length !== published.length) return false;
+  const have = new Set(reporters.map((r) => getAddress(r)));
+  if (have.size !== reporters.length) return false;
+  return published.every((p) => have.has(getAddress(p)));

@@ -1,0 +1,2 @@
+  if (identity.date * MICROS_PER_SECOND !== primary) return refused('DATE_DIFFERS');
+  if (!hintsAreTheRows(identity.hints, answer.feedIds)) return refused('HINTS_DIFFER');

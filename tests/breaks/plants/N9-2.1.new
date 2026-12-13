@@ -1,0 +1,2 @@
+  const takerTick = (2n * scale * whole * fair.d + (fair.d - fair.n) * (whole + margin)) / (2n * (fair.d - fair.n) * (whole + margin));
+  const fromMargin = (2n * scale * takerTick + (takerTick - scale)) / (2n * (takerTick - scale));

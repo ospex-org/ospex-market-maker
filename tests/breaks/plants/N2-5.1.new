@@ -1,0 +1,3 @@
+        writer.write('stopAnswer', { hashes: batch, answer: answer.kind, status: answer.kind === 'notSent' ? null : answer.status, code: answer.kind === 'refused' ? answer.code : null });
+        if (answer.kind === 'unexpected')
+        for (const h of batch) this.#set(h, { state: 'stopped', courierBlockAfterStop: null });

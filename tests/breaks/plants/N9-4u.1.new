@@ -1,0 +1,1 @@
+  const fromMargin = (scale * whole * fair.d + denominator - 1n) / denominator;

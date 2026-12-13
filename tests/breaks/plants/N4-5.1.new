@@ -1,0 +1,1 @@
+  const counted = books.reduce((sum, b) => sum + lineNeed(b), 0n);

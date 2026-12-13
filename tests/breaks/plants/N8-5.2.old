@@ -1,0 +1,2 @@
+      writer.write('quoteSigned', {
+        orderHash: hash,

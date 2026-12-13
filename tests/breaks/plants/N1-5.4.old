@@ -1,0 +1,1 @@
+    const waitFor = this.#replacedAnswered ? block : null;

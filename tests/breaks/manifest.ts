@@ -2,8 +2,8 @@ import { CLASSES, CONFIGS, CREDITED, duplicates, equalsBaseline, FAULT, firstMet
 import type { Config, Diagnostic, Expected, Failure, FailureShown, HookFailure, Row, RowClass, Site } from './observe.js';
 import { fields, list, parsed, text, texts, whole } from './shape.js';
 
-/** The census of the manifest's 78 ids, in its order: a row added, dropped, renamed or moved changes it. */
-export const MANIFEST_IDS_SHA256 = '903b870d004d3672083e4055453c94a3a5def16354c0970ea41a01c449fc7eee';
+/** The census of the manifest's 80 ids, in its order: a row added, dropped, renamed or moved changes it. */
+export const MANIFEST_IDS_SHA256 = '962d334c7b38a23fe3434ff53bb91e79082f39bcefe876c331dc671ecc405a13';
 
 const UNIT_TEST = /\.test\.ts$/;
 const RIG_TEST = /^tests\/rig\/[^/]+\.rig\.ts$/;

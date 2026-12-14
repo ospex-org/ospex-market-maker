@@ -389,3 +389,76 @@ describe("the courier's budget, on a rig of its own", () => {
     ]);
   });
 });
+
+describe("the start's stops after a move whose posts the courier never received, on a rig of its own", () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_two_lost_posts');
+    maker = await openReleased(mr);
+  });
+
+  it("a move's two replacement posts blocked before the courier, unexpired and at the current version, then a restart with no shutdown: the start's stops name the quotes the courier carries and neither of the two it never received; those two are absent from the courier, and Flow A's budget row is the same before and after each start stop", async () => {
+    const { databasePool } = await import('./courier.js');
+    const { splitNonce } = await import('@ospex/rules');
+    const pool = databasePool(mr.stack.databaseUrl);
+    onTestFinished(async () => {
+      await pool.end();
+    });
+    const budgetRow = async (): Promise<string> => JSON.stringify((await pool.query('SELECT budget::text AS budget, budget_at FROM accounts WHERE account = $1', [mr.account.toLowerCase()])).rows[0] ?? null);
+    const control = (await quotedGame()).old.map((h) => h.toLowerCase());
+    const { game } = await quotedGame();
+    const from = mr.courier.seen.length;
+    mr.courier.once('POST', POST_PATH, { block: true });
+    mr.courier.once('POST', POST_PATH, { block: true });
+    await mr.serve(game.key, { spread: MOVED });
+    await maker.pass();
+    expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 200', 'POST /v1/orders 0 block', 'POST /v1/orders 0 block']);
+    const matching = mr.rig.abis.OspexMatching;
+    if (matching === undefined) throw new Error('no matching contract ABI on the rig');
+    const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, matching, 's_version', [mr.account]);
+    const now = await mr.rig.time();
+    const held = maker.state().reservations.filter((s) => s.gameId === game.gameId && s.state === 'unresolved');
+    expect(held.map((s) => s.lineTicks)).toEqual([MOVED_LINE, MOVED_LINE]);
+    for (const s of held) {
+      expect(s.expiry).toBeGreaterThan(now);
+      expect(splitNonce(s.nonce).version).toBe(version);
+    }
+    const never = held.map((s) => s.orderHash.toLowerCase());
+    maker = await mr.restart(maker);
+    expect(maker.memory.signatures.size).toBe(0);
+    const rows: Array<{ before: string; after: string; statuses: string[] }> = [];
+    let pending: string | null = null;
+    const own = { beforeForward: mr.courier.beforeForward, afterAnswer: mr.courier.afterAnswer };
+    onTestFinished(() => {
+      mr.courier.beforeForward = own.beforeForward;
+      mr.courier.afterAnswer = own.afterAnswer;
+    });
+    mr.courier.beforeForward = async (method, path) => {
+      if (method === 'POST' && path === '/v1/stops') pending = await budgetRow();
+    };
+    mr.courier.afterAnswer = async (method, path, _status, body) => {
+      if (method !== 'POST' || path !== '/v1/stops' || pending === null) return;
+      rows.push({ before: pending, after: await budgetRow(), statuses: ((body as { results?: Array<{ status: string }> } | null)?.results ?? []).map((r) => r.status) });
+      pending = null;
+    };
+    const atStart = mr.courier.seen.length;
+    const at = mr.events(maker).length;
+    const report = await maker.pass();
+    const named = mr.courier.seen.flatMap((s, i) => (i >= atStart && s.method === 'POST' && s.path === '/v1/stops' ? (mr.courier.bodies[i] as { orderHashes: string[] }).orderHashes.map((h) => h.toLowerCase()) : []));
+    console.log(`# the start's stops after the lost posts: ${JSON.stringify({ report, named, never, answers: rows.map((r) => r.statuses) })}`);
+    expect(report.kind).toBe('complete');
+    expect(eventsSince(at).filter((e) => e.kind === 'startStops')).toMatchObject([{ state: 'read' }]);
+    expect(named).toEqual(expect.arrayContaining(control));
+    expect(named.filter((h) => never.includes(h))).toEqual([]);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      for (const status of r.statuses) expect(['stopped', 'already stopped']).toContain(status);
+      expect(r.after).toBe(r.before);
+    }
+    const lookups = mr.courier.seen.flatMap((s, i) => (i >= atStart && s.method === 'GET' && never.some((h) => s.path === `/v1/orders/${h}`) ? [s.status] : []));
+    expect(lookups).toEqual([404, 404]);
+    for (const h of never) expect(await mr.record(h)).toMatchObject({ code: 'UNKNOWN_ORDER' });
+    expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([]);
+    expect(maker.state().reservations.filter((s) => s.gameId === game.gameId && never.includes(s.orderHash.toLowerCase())).map((s) => s.state)).toEqual(['unresolved', 'unresolved']);
+  });
+});

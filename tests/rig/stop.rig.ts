@@ -158,3 +158,57 @@ async function written(hashes: readonly Hex[]): Promise<{ messages: number; stop
   const stops = await pool.query('SELECT count(*)::int AS n FROM stops WHERE hash = ANY($1)', [hashes.map((h) => h.toLowerCase())]);
   return { messages: Number((messages.rows[0] as { n: number }).n), stops: Number((stops.rows[0] as { n: number }).n) };
 }
+
+describe("the start's stops after a post the courier never received", () => {
+  it("a quote's post blocked before the courier, unexpired and at the current version, then a restart with no shutdown: the start's stops name the quotes the courier carries and neither of the two it never received; those two are absent from the courier, and Flow A's budget row is the same before and after each start stop", async () => {
+    const mine = (q: { account: string }): boolean => q.account.toLowerCase() === mr.account.toLowerCase();
+    const carried = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const control = (await mr.book(carried.gameId)).filter(mine).map((q) => q.orderHash.toLowerCase());
+    expect(control).toHaveLength(2);
+    const lost = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const posts = mr.courier.seen.length;
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    await maker.pass();
+    const blocked = mr.courier.seen.flatMap((s, i) => (i >= posts && s.method === 'POST' && s.path === '/v1/orders' ? [[(mr.courier.bodies[i] as { order: { gameId: string } }).order.gameId, s.status, s.taken]] : []));
+    expect(blocked).toEqual([
+      [lost.gameId.toString(), 0, 'block'],
+      [lost.gameId.toString(), 0, 'block'],
+    ]);
+    const { splitNonce } = await import('@ospex/rules');
+    const matching = mr.rig.abis.OspexMatching;
+    if (matching === undefined) throw new Error('no matching contract ABI on the rig');
+    const version = await mr.rig.read<bigint>(mr.rig.addresses.matching, matching, 's_version', [mr.account]);
+    const now = await mr.rig.time();
+    const held = maker.state().reservations.filter((s) => s.gameId === lost.gameId);
+    expect(held.map((s) => s.state)).toEqual(['unresolved', 'unresolved']);
+    for (const s of held) {
+      expect(s.expiry).toBeGreaterThan(now);
+      expect(splitNonce(s.nonce).version).toBe(version);
+    }
+    const never = held.map((s) => s.orderHash.toLowerCase());
+    maker = await mr.restart(maker);
+    expect(maker.memory.signatures.size).toBe(0);
+    const from = mr.courier.seen.length;
+    const at = mr.events(maker).length;
+    const stopsFrom = rows.length;
+    const report = await maker.pass();
+    const named = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/stops' ? (mr.courier.bodies[i] as { orderHashes: string[] }).orderHashes.map((h) => h.toLowerCase()) : []));
+    console.log(`# the start's stops after the lost posts: ${JSON.stringify({ report, named, never, answers: rows.slice(stopsFrom).map((r) => r.results.map((x) => x.status)) })}`);
+    expect(report.kind).toBe('complete');
+    expect(mr.events(maker).slice(at).filter((e) => e.kind === 'startStops')).toMatchObject([{ state: 'read' }]);
+    expect(named).toEqual(expect.arrayContaining(control));
+    expect(named.filter((h) => never.includes(h))).toEqual([]);
+    expect(rows.length).toBeGreaterThan(stopsFrom);
+    for (const r of rows.slice(stopsFrom)) {
+      for (const x of r.results) expect(FREE_ANSWERS).toContain(x.status);
+      expect(r.after).toBe(r.before);
+    }
+    const lookups = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'GET' && never.some((h) => s.path === `/v1/orders/${h}`) ? [[s.path, s.status]] : []));
+    expect(lookups.map(([, status]) => status)).toEqual([404, 404]);
+    for (const h of never) expect(await mr.record(h)).toMatchObject({ code: 'UNKNOWN_ORDER' });
+    expect((await mr.book(lost.gameId)).filter(mine)).toEqual([]);
+    expect(maker.state().reservations.filter((s) => s.gameId === lost.gameId).map((s) => s.state)).toEqual(['unresolved', 'unresolved']);
+  });
+});

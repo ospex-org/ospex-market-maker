@@ -1060,7 +1060,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "each guard seen alone, on a rig of its own > raiseFloor on a fresh spread line above H's time: that line held for its floor, nothing signed or posted on it while the moneyline is signed and admitted; a second under the floor, still nothing; at the floor, both sides signed numbered at the floor and admitted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:1235"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-5",
@@ -1134,7 +1143,26 @@
    "typecheck": [
     "TS6133 src/hold/release.ts:43"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "each guard seen alone, on a rig of its own > a transaction that is not the hold's own, a fixture at the read's boundary: operation B recorded and its broadcast withheld, and C a final cancelAll from Flow A's key at the version now final; B's facts given C's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B sent and final ends the hold once, saved before any signature",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:880",
+      "tests/rig/restart.rig.ts:1305"
+     ]
+    },
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "each guard seen alone, on a rig of its own > facts that are not the hold's own, a fixture at the read's boundary: operation B mined and final, and C a final cancelAll from Flow A's key before it; C's facts given B's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B's own facts end the hold once, saved before any signature",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:880",
+      "tests/rig/restart.rig.ts:1331"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-9",
@@ -1152,7 +1180,17 @@
    "typecheck": [
     "TS6133 src/hold/release.ts:62"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "each guard seen alone, on a rig of its own > a receipt not final with every version equal, a fixture at the read's boundary: the hand step's cancel succeeded and is final, and its block is given to the judge as above the final tip: still held, the hold and the operation as saved, nothing signed or posted; the same cut read as it is ends the hold once, saved before any signature",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:880",
+      "tests/rig/restart.rig.ts:1274"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-10",
@@ -1168,7 +1206,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "each guard seen alone, on a rig of its own > a cancelAll from Flow A's key sets w above F, and a fresh game has room: held for the version, nothing signed or posted at w; once w is final, both sides signed at w at the full size and admitted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:1204"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-11",

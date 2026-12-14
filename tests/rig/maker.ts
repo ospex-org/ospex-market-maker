@@ -463,7 +463,7 @@ export function ownOn(mr: MakerRig, book: readonly QuoteOnBook[], scorer: Addres
 }
 
 /** The courier's path for a quote's post. */
-const ORDERS_PATH = '/v1/orders';
+export const ORDERS_PATH = '/v1/orders';
 
 /** The courier's posts of quotes on one game's side, among its requests from the one numbered `from` on. */
 export function postsOn(mr: MakerRig, from: number, gameId: bigint, side: 0 | 1): number {

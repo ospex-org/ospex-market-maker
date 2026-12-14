@@ -4,8 +4,8 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { coinText } from '../../src/policy/cap.js';
-import { CENT, MOVED, MOVED_LINE, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { budgetId, budgetOf, coinText, consumedSinceTrip, frozenRoom, isAdmittedAtCap } from '../../src/policy/cap.js';
+import { CENT, GOLDEN, MOVED, MOVED_LINE, openReleased, postsOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 const CROSS_204 = 196;
 const CAP = '0.05';
@@ -336,5 +336,275 @@ describe('open quotes are not matched stakes, on a rig of its own: a cap of 3 US
     expect(gross).toBe(NIGHT_GROSS);
     expect(netted).toBe(NIGHT_NETTED);
     expect(trips).toEqual([]);
+  });
+});
+
+import { readCut, type LineKey } from '../../src/chain/index.js';
+import { asReservation, bookOf, resignDue } from '../../src/loop/decide.js';
+import { tripOf } from '../../src/loop/pass.js';
+import { filledByHash, lineOfFill, LOT_UNITS, lotFloor, sideRoom } from '../../src/policy/ledger.js';
+import { nodeFor, rawHeader } from './chain.js';
+
+/** The tick Flow A quotes the golden spread at, on both sides. */
+const QUOTED_TICK = 204;
+
+/** The golden spread's line at −115 and −105: the same line at another price, so a live quote's tick moves while its line stays. */
+const REPRICED = { ...MOVED, homeLine: GOLDEN.spread.homeLine, awayLine: -GOLDEN.spread.homeLine, homeOddsAmerican: -115, awayOddsAmerican: -105 };
+
+/** Each quote the maker signed on one side of a game since its event numbered `from`: the quote's place and its stake. */
+function placedSince(from: number, gameId: bigint, side: 0 | 1): Array<[string, bigint]> {
+  return mr
+    .events(maker)
+    .slice(from)
+    .flatMap((e): Array<[string, bigint]> => {
+      const order = (e.order ?? {}) as { gameId?: unknown; positionType?: unknown; riskAmount?: unknown };
+      return e.kind === 'quoteSigned' && String(order.gameId) === gameId.toString() && Number(order.positionType) === side ? [[String(e.place), BigInt(String(order.riskAmount))]] : [];
+    });
+}
+
+/** Each stop answered since the maker's event numbered `from`: the stopped hash in lower case, the answer's status and the stop's reason. */
+function stopsSince(from: number): Array<[string, unknown, unknown]> {
+  return mr
+    .events(maker)
+    .slice(from)
+    .filter((e) => e.kind === 'stopAnswer')
+    .map((e) => [String(e.hash).toLowerCase(), e.status, e.reason]);
+}
+
+/** The number of the chain's latest block. */
+async function latestNumber(): Promise<bigint> {
+  return BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+}
+
+/**
+ * One side's room as the pass sizes it, read at the latest block, which is final on this rig: whether the trip admits
+ * the side, the ledger's ordinary room from the chain's cut with the maker's fills and counted signatures, and the
+ * trip's frozen room after the fills since the trip.
+ */
+async function roomsAt(line: LineKey, side: 0 | 1): Promise<{ header: bigint; admitted: boolean; ordinary: bigint; frozen: bigint }> {
+  const H = await rawHeader(mr.rig, 'latest');
+  const answer = await readCut(nodeFor(mr.rig.url), maker.deps.set, { H, finalTip: H }, { account: mr.account, trackedGames: [], lines: [line], signLines: [] });
+  if (answer.kind !== 'cut') throw new Error(`no cut at block ${H.number}: ${answer.detail}`);
+  const state = maker.state();
+  const filled = filledByHash(state.fills);
+  const counted = state.reservations.map((s) => asReservation(s, filled.get(s.orderHash.toLowerCase()) ?? 0n));
+  const book = bookOf(line, answer.cut, state.fills, counted, H.number);
+  if (book === null) throw new Error(`the cut at block ${H.number} has no book for the line`);
+  const trip = tripOf(state.capTrip);
+  if (trip === null) throw new Error('the maker keeps no trip');
+  const capFills = state.fills.filter((f) => f.canonical).map((f) => ({ line: lineOfFill(f.fill), side: f.fill.makerPositionType === 0 ? (0 as const) : (1 as const), makerRisk: f.fill.makerRisk, blockNumber: f.fill.blockNumber }));
+  const { size, directionalLimit } = maker.deps.settings;
+  return {
+    header: H.number,
+    admitted: isAdmittedAtCap(trip, line, side),
+    ordinary: sideRoom(book, side, size, directionalLimit),
+    frozen: lotFloor(frozenRoom(trip, budgetOf(line, side), consumedSinceTrip(trip, capFills), counted)),
+  };
+}
+
+/**
+ * A live quote's renewal as the maker's own rule reads it at a header's time: the life renews, the expiry is before the
+ * game's written start and the feed's earliest start, the header is before the expiry and within one pass of it.
+ */
+function renewalAt(expiry: bigint, hTime: bigint, game: GameFixture): Record<string, boolean> {
+  const { life, passSeconds } = maker.deps.settings;
+  const matchTime = maker.memory.matchTimes.get(game.gameId);
+  return {
+    lifeRenews: life !== 'start',
+    beforeStart: expiry < game.start,
+    beforeFeedStart: matchTime !== undefined && expiry < matchTime,
+    beforeExpiry: hTime < expiry,
+    withinOnePass: expiry - hTime <= BigInt(passSeconds),
+    due: matchTime !== undefined && resignDue(life, expiry, hTime, passSeconds, game.start, matchTime),
+  };
+}
+
+/** Every fact of `renewalAt` holds. */
+const RENEWAL_DUE = { lifeRenews: true, beforeStart: true, beforeFeedStart: true, beforeExpiry: true, withinOnePass: true, due: true };
+
+/** The trip the maker keeps, as its state holds it after its last pass; a throw when it keeps none. */
+function keptTrip(): NonNullable<ReturnType<MakerOnRig['state']>['capTrip']> {
+  const trip = maker.state().capTrip;
+  if (trip === null) throw new Error('the maker keeps no trip');
+  return trip;
+}
+
+describe('the frozen budget of a side partly filled at the trip, on a rig of its own: what its fills since the trip took is never posted again', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_cap_partly');
+    maker = await openReleased(mr, { cap: CAP });
+  });
+
+  it("A part filled when the cap trips, 57,600 matched with 142,400 left; A's fills after the trip use up its 42,400, and B's final cent leaves room on A that the freeze alone holds back; repriced on the same line, B's stop is answered as a move and A gets nothing, then B gets 90,400; nothing on A through a clean restart and B's renewal, with the same trip and allotments throughout", async () => {
+    const spread = mr.rig.addresses.spread;
+    const g = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const line = { gameId: g.gameId, scorer: spread, lineTicks: LINE };
+    await maker.pass();
+    const first = await own(g.gameId);
+    expect(first.map((q) => [q.positionType, q.oddsTick, BigInt(q.remaining)]).sort()).toEqual([
+      [0, QUOTED_TICK, DIME],
+      [1, QUOTED_TICK, DIME],
+    ]);
+    const a = first.find((q) => q.positionType === 0) as QuoteOnBook;
+    while ((await matched(g.gameId)) < CAP_UNITS) {
+      expect(await mr.crossOld(a.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    }
+    const atTrip = await matched(g.gameId);
+    const aLeft = BigInt((await own(g.gameId)).find((q) => q.positionType === 0)?.remaining ?? '0');
+    expect(aLeft > 0n && aLeft < DIME).toBe(true);
+    await maker.pass();
+    const trips = mr.events(maker).filter((e) => e.kind === 'capHeld');
+    expect(trips).toHaveLength(1);
+    expect(trips[0]).toMatchObject({ matchedAtTrip: atTrip.toString(), residualAtTrip: (aLeft + DIME).toString() });
+    expect(atTrip).not.toBe(aLeft + DIME);
+    const trip = keptTrip();
+    const allotted = new Map(trip.allotments.map((x) => [x.key, x.amount]));
+    expect(allotted).toEqual(
+      new Map([
+        [budgetId(budgetOf(line, 0)), aLeft],
+        [budgetId(budgetOf(line, 1)), DIME],
+      ]),
+    );
+
+    while ((await mr.position(g.gameId, spread, LINE, 0)).risk < DIME) {
+      expect(await mr.crossOld(a.orderHash, { positionType: 1, oddsTick: CROSS_204, risk: CENT })).toMatchObject({ filled: true });
+    }
+    expect((await mr.position(g.gameId, spread, LINE, 0)).risk - atTrip).toBe(aLeft);
+    await cent(g.gameId, 1);
+    expect((await mr.position(g.gameId, spread, LINE, 1)).risk).toBe(A_CENT_AT_204);
+    let seen = mr.courier.seen.length;
+    let from = mr.events(maker).length;
+    await maker.pass();
+    const state = maker.state();
+    const fills = state.fills.filter((f) => f.fill.gameId === g.gameId);
+    console.log(`# the pass after B's cent: ${fills.length} fills, final tip ${state.finalSeen?.number}; A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}`);
+    expect(fills.length).toBeGreaterThan(0);
+    expect(fills.every((f) => f.canonical && state.finalSeen !== null && f.fill.blockNumber <= state.finalSeen.number)).toBe(true);
+    expect(state.reservations.filter((r) => r.orderHash.toLowerCase() === a.orderHash.toLowerCase())).toEqual([]);
+    expect(placedSince(from, g.gameId, 0)).toEqual([]);
+    expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
+
+    const b = (await own(g.gameId)).find((q) => q.positionType === 1) as QuoteOnBook;
+    await mr.serve(g.key, { spread: REPRICED });
+    const rooms = await roomsAt(line, 0);
+    console.log(`# A before the repriced pass, at block ${rooms.header}: admitted ${rooms.admitted}, ordinary room ${rooms.ordinary}, frozen room ${rooms.frozen}`);
+    expect(rooms).toMatchObject({ admitted: true, frozen: 0n });
+    expect(rooms.ordinary).toBeGreaterThanOrEqual(LOT_UNITS);
+    seen = mr.courier.seen.length;
+    from = mr.events(maker).length;
+    await maker.pass();
+    console.log(`# repriced on the same line: stops ${JSON.stringify(stopsSince(from))}; A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
+    expect(maker.memory.lastHeader).toBe(rooms.header);
+    expect(stopsSince(from)).toEqual([[b.orderHash.toLowerCase(), 'stopped', 'move']]);
+    expect(placedSince(from, g.gameId, 0)).toEqual([]);
+    expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
+    expect(placedSince(from, g.gameId, 1)).toEqual([]);
+    await mr.rig.mine(1);
+    await maker.pass();
+    const bLeft = (allotted.get(budgetId(budgetOf(line, 1))) ?? 0n) - (await mr.position(g.gameId, spread, LINE, 1)).risk;
+    console.log(`# the pass after the stop: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))} of ${bLeft} left`);
+    expect(bLeft).toBe(DIME_LESS_A_CENT);
+    expect(placedSince(from, g.gameId, 1)).toEqual([['move', bLeft]]);
+    expect(placedSince(from, g.gameId, 0)).toEqual([]);
+    expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
+    expect((await own(g.gameId)).map((q) => [q.lineTicks, q.positionType, BigInt(q.remaining)])).toEqual([[LINE, 1, bLeft]]);
+    expect(keptTrip()).toEqual(trip);
+
+    maker = await mr.restart(maker, { cap: CAP });
+    seen = mr.courier.seen.length;
+    from = mr.events(maker).length;
+    await maker.pass();
+    await mr.rig.mine(1);
+    await maker.pass();
+    console.log(`# a clean restart: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))}, A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
+    expect(placedSince(from, g.gameId, 0)).toEqual([]);
+    expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
+    expect(placedSince(from, g.gameId, 1)).toEqual([['new', bLeft]]);
+    expect(keptTrip()).toEqual(trip);
+
+    const renewing = (await own(g.gameId)).find((q) => q.positionType === 1) as QuoteOnBook;
+    const expiry = BigInt(renewing.expiry);
+    await mr.rig.setNextBlockTime(expiry - BEFORE_EXPIRY);
+    await mr.rig.mine(1);
+    expect(renewalAt(expiry, await mr.rig.time(), g)).toEqual(RENEWAL_DUE);
+    seen = mr.courier.seen.length;
+    from = mr.events(maker).length;
+    await maker.pass();
+    expect(stopsSince(from)).toEqual([[renewing.orderHash.toLowerCase(), 'stopped', 'resign']]);
+    await maker.pass();
+    console.log(`# B's renewal: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))}, A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
+    expect(placedSince(from, g.gameId, 1)).toEqual([['resign', bLeft]]);
+    expect(placedSince(from, g.gameId, 0)).toEqual([]);
+    expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
+    expect(keptTrip()).toEqual(trip);
+  });
+});
+
+describe("a renewal after the trip, on a rig of its own: the next block's time set by the test, before the quotes' expiry and within one pass of it", () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_cap_renewal');
+    maker = await openReleased(mr, { cap: CAP });
+  });
+
+  it("the cap trips at 57,600 with A's 42,400 and B's 100,000 left, and B takes a cent after it; one second before the quotes' expiry, at their ticks, both stops are answered as renewals with nothing signed at that pass; the next pass renews A at 42,400 and B at 90,400, each posted and listed within what the trip left it less what has filled since", async () => {
+    const spread = mr.rig.addresses.spread;
+    const g = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const line = { gameId: g.gameId, scorer: spread, lineTicks: LINE };
+    await maker.pass();
+    expect((await own(g.gameId)).map((q) => [q.positionType, q.oddsTick, BigInt(q.remaining)]).sort()).toEqual([
+      [0, QUOTED_TICK, DIME],
+      [1, QUOTED_TICK, DIME],
+    ]);
+    while ((await matched(g.gameId)) < CAP_UNITS) await cent(g.gameId, 0);
+    await maker.pass();
+    expect(mr.events(maker).filter((e) => e.kind === 'capHeld')).toHaveLength(1);
+    const trip = keptTrip();
+    const allotted = new Map(trip.allotments.map((x) => [x.key, x.amount]));
+    const riskAtTrip = [(await mr.position(g.gameId, spread, LINE, 0)).risk, (await mr.position(g.gameId, spread, LINE, 1)).risk];
+    expect(trip.matchedAtTrip).not.toBe(trip.residualAtTrip);
+    await cent(g.gameId, 1);
+
+    const quotes = await own(g.gameId);
+    const expiry = BigInt(quotes[0]?.expiry ?? '0');
+    expect(quotes.map((q) => [q.positionType, q.oddsTick, BigInt(q.expiry)]).sort()).toEqual([
+      [0, QUOTED_TICK, expiry],
+      [1, QUOTED_TICK, expiry],
+    ]);
+    await mr.rig.setNextBlockTime(expiry - BEFORE_EXPIRY);
+    await mr.rig.mine(1);
+    const hNumber = await latestNumber();
+    const hTime = await mr.rig.time();
+    console.log(`# the header before the renewal: ${hNumber} at ${hTime}, the quotes' expiry ${expiry}, the written start ${g.start}, the feed's start ${maker.memory.matchTimes.get(g.gameId)}`);
+    expect(renewalAt(expiry, hTime, g)).toEqual(RENEWAL_DUE);
+    const seen = mr.courier.seen.length;
+    const from = mr.events(maker).length;
+    const stopping = await maker.pass();
+    expect(stopping.kind).toBe('complete');
+    expect(maker.memory.lastHeader).toBe(hNumber);
+    expect(stopsSince(from).sort()).toEqual(quotes.map((q) => [q.orderHash.toLowerCase(), 'stopped', 'resign']).sort());
+    expect([...placedSince(from, g.gameId, 0), ...placedSince(from, g.gameId, 1)]).toEqual([]);
+    const old = new Set(quotes.map((q) => q.orderHash.toLowerCase()));
+    const oldKept = () => maker.state().reservations.filter((s) => old.has(s.orderHash.toLowerCase()));
+    const latest = await latestNumber();
+    console.log(`# after the stops: ${JSON.stringify(oldKept().map((s) => [s.state, String(s.courierBlockAfterStop)]))}, the latest block ${latest}`);
+    expect(oldKept().map((s) => s.state === 'stopped' && s.courierBlockAfterStop !== null && s.courierBlockAfterStop <= latest)).toEqual([true, true]);
+    const stopped = mr.events(maker).length;
+    await maker.pass();
+    expect(oldKept()).toEqual([]);
+    const left = async (side: 0 | 1): Promise<bigint> => (allotted.get(budgetId(budgetOf(line, side))) ?? 0n) - ((await mr.position(g.gameId, spread, LINE, side)).risk - (riskAtTrip[side] ?? 0n));
+    const [aLeft, bLeft] = [await left(0), await left(1)];
+    console.log(`# the pass after the stops: A signed ${JSON.stringify(placedSince(stopped, g.gameId, 0).map(String))} of ${aLeft} left, B ${JSON.stringify(placedSince(stopped, g.gameId, 1).map(String))} of ${bLeft}`);
+    expect(placedSince(stopped, g.gameId, 0)).toEqual([['resign', aLeft]]);
+    expect(placedSince(stopped, g.gameId, 1)).toEqual([['resign', bLeft]]);
+    expect([aLeft, bLeft]).toEqual([DIME - trip.matchedAtTrip, DIME_LESS_A_CENT]);
+    expect(aLeft >= LOT_UNITS && bLeft >= LOT_UNITS).toBe(true);
+    expect([postsOn(mr, seen, g.gameId, 0), postsOn(mr, seen, g.gameId, 1)]).toEqual([1, 1]);
+    expect((await own(g.gameId)).map((q) => [q.positionType, q.oddsTick, BigInt(q.remaining)]).sort()).toEqual([
+      [0, QUOTED_TICK, aLeft],
+      [1, QUOTED_TICK, bLeft],
+    ]);
+    expect(keptTrip()).toEqual(trip);
   });
 });

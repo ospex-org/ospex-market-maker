@@ -1342,3 +1342,54 @@ describe('each guard seen alone, on a rig of its own', () => {
     await releasedSaved(q1);
   });
 });
+
+describe('a start stop with no known answer, on a rig of its own', () => {
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig('mm_restart_unanswered');
+    maker = await openReleased(mr, { life: 'ten-minutes' });
+  });
+
+  it("a restart whose start stop is delivered and its answer lost, beside a fresh tied game that every other gate lets through: a complete pass with that stop still open, nothing signed and nothing posted, the fresh game's included; once that stop is answered, the fresh game's two sides signed at the full size and admitted", async () => {
+    const old = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const quoted = (await ownQuotes([old])).map((q) => q.orderHash.toLowerCase()).sort();
+    expect(quoted).toHaveLength(QUOTES_PER_SPREAD_GAME);
+    expect(maker.state().reservations.filter((s) => s.state === 'live').map((s) => s.orderHash.toLowerCase()).sort()).toEqual(quoted);
+    const fresh = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    maker = await mr.restart(maker);
+    const head = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
+    const at = mr.events(maker).length;
+    const from = mr.courier.seen.length;
+    mr.courier.once('POST', '/v1/stops', { drop: true });
+    const first = await maker.pass();
+    const read = since(at).filter((e) => e.kind === 'startStops');
+    console.log(`# the start's stop with no answer: ${JSON.stringify({ first, read, answers: since(at).filter((e) => e.kind === 'stopAnswer'), open: [...maker.memory.start.open] })}`);
+    expect(first.kind).toBe('complete');
+    expect(maker.state().hold).toBeNull();
+    expect(read).toMatchObject([{ state: 'read', unknown: 0 }]);
+    expect(BigInt(String(read[0]?.block))).toBeLessThanOrEqual(head);
+    expect(BigInt(String(await mr.rig.rpc('eth_blockNumber', [])))).toBe(head);
+    expect(mr.courier.seen.slice(from).filter((s) => s.path === '/v1/stops').map((s) => [s.status, s.taken])).toEqual([[200, 'drop']]);
+    expect(stopRequestsSince(from).map((s) => s.hashes.map((h) => h.toLowerCase()).sort())).toEqual([quoted]);
+    expect(since(at).filter((e) => e.kind === 'stopAnswer')).toMatchObject([{ answer: 'unresolved' }]);
+    expect(maker.memory.start.inventory).toBe('done');
+    expect([...maker.memory.start.open].sort()).toEqual(quoted);
+    expect(since(at).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    expect(postedSince(from)).toEqual([]);
+    const at2 = mr.events(maker).length;
+    const from2 = mr.courier.seen.length;
+    const second = await maker.pass();
+    console.log(`# that stop answered: ${JSON.stringify({ second, answers: since(at2).filter((e) => e.kind === 'stopAnswer') })}`);
+    expect(second.kind).toBe('complete');
+    expect(stopRequestsSince(from2).map((s) => s.hashes.map((h) => h.toLowerCase()).sort())).toEqual([quoted]);
+    expect(since(at2).filter((e) => e.kind === 'stopAnswer').map((e) => [String(e.hash).toLowerCase(), e.status]).sort()).toEqual(quoted.map((h) => [h, 'already stopped']));
+    expect(maker.memory.start.open.size).toBe(0);
+    const signed = signedSince(at2, fresh.gameId);
+    expect(signed.map((o) => Number(o.positionType)).sort()).toEqual(BOTH_SIDES);
+    for (const o of signed) expect(BigInt(o.riskAmount)).toBe(maker.deps.settings.size);
+    const posted = postedSince(from2, fresh.gameId);
+    expect(posted.map((p) => [Number(p.order.positionType), p.status]).sort()).toEqual(BOTH_SIDES.map((side) => [side, ADMITTED]));
+    expect(lastIndex(from2, '/v1/stops')).toBeLessThan(firstIndex(from2, ORDERS_PATH));
+  });
+});

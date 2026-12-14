@@ -164,7 +164,6 @@ class OpenList {
   made = 0;
   short = 0;
   ceiling: bigint | null = null;
-  slow: Slow = 'none';
   /** The highest id of the contract's rows read so far. */
   highest = 0n;
   /** The total the last page served gave. */
@@ -174,14 +173,26 @@ class OpenList {
   readonly #pages = new Map<string, Hex>();
   #generation = '';
   readonly #real = new Map<string, Promise<readonly OpenRow[]>>();
+  #slow: Slow = 'none';
+  /** When the slow rule was set, and when the last pass began, by the relay's clock. */
+  #slowSince = 0;
+  #passAt = 0;
 
   constructor(node: string, games: Address) {
     this.#node = node;
     this.#games = getAddress(games);
   }
 
+  /** Which exchanges are held from the next pass's start on: a pass already reading is left whole. None lets them go at once. */
+  slowFrom(slow: Slow): void {
+    this.#slow = slow;
+    this.#slowSince = now();
+  }
+
   arrive(x: Exchange): Verdict {
-    const held = this.slow === 'all' ? x.calls.some((c) => c.method !== 'eth_blockNumber') : this.slow === 'list' && x.calls.some((c) => this.offsetOf(c) !== null);
+    if (isPassStart(x)) this.#passAt = x.at;
+    const slow = this.#passAt > this.#slowSince ? this.#slow : 'none';
+    const held = slow === 'all' ? x.calls.some((c) => c.method !== 'eth_blockNumber') : slow === 'list' && x.calls.some((c) => this.offsetOf(c) !== null);
     return { kind: 'forward', holdMs: held ? NINE_SECONDS_MS : 0 };
   }
 
@@ -491,7 +502,7 @@ describe('the built v3 run: a read past its budget, or not whole, signs and post
     const m = running();
     m.list.ceiling = m.list.highest;
     const c = await m.mr.tiedGame();
-    m.list.slow = 'all';
+    m.list.slowFrom('all');
     const first = await nextPass(m, now());
     m.list.ceiling = null;
     const fromPost = m.mr.courier.seen.length;
@@ -504,7 +515,7 @@ describe('the built v3 run: a read past its budget, or not whole, signs and post
     expect(notWorking(m, first.wall).some((d) => d.includes(`passed its budget of ${READ_BUDGET_MS} ms`))).toBe(true);
     expect(signed(m, first.wall)).toEqual([]);
     expect(posted(m, fromPost)).toEqual([]);
-    m.list.slow = 'none';
+    m.list.slowFrom('none');
     expect(await until(() => accepted(posted(m, fromPost, c.gameId)), SIGNED_WITHIN_MS), story(m)).toBe(true);
     expect(m.relay.faults).toEqual([]);
   });
@@ -575,7 +586,7 @@ describe('the built v3 run: an open list of 70,000 rows', () => {
     const m = running();
     m.list.ceiling = m.list.highest;
     const g = await m.mr.tiedGame();
-    m.list.slow = 'list';
+    m.list.slowFrom('list');
     const first = await nextPass(m, now());
     m.list.ceiling = null;
     const fromPost = m.mr.courier.seen.length;
@@ -588,7 +599,7 @@ describe('the built v3 run: an open list of 70,000 rows', () => {
     expect(notWorking(m, first.wall).some((d) => d.includes(`passed its budget of ${READ_BUDGET_MS} ms`))).toBe(true);
     expect(signed(m, first.wall)).toEqual([]);
     expect(posted(m, fromPost)).toEqual([]);
-    m.list.slow = 'none';
+    m.list.slowFrom('none');
     expect(await until(() => accepted(posted(m, fromPost, g.gameId)), SIGNED_WITHIN_MS), story(m)).toBe(true);
     expect(m.relay.faults).toEqual([]);
   });

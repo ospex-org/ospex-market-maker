@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_STATUS } from '../../src/chain/abi.js';
 import { monthOf, readV3Summary, type FillRow } from '../../src/cli/v3/summary.js';
 import { OUTCOME, SCORER_ABI } from '../../src/loop/settle.js';
-import type { MakerState } from '../../src/state/v3/index.js';
+import { loadState, type MakerState } from '../../src/state/v3/index.js';
 import { receiptOnceMined } from './chain.js';
 import { CENT, DAY, MOVED, openReleased, startMakerRig, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
@@ -275,6 +275,49 @@ describe('nothing per tick; every fill recorded', () => {
     const asVoid = { outcome: OUTCOME.void, result: 'void', net: '0' };
     expect([voidedRows, releasedRows]).toEqual([[asVoid], [asVoid]]);
     expect([...outcomeReads(from, voided.gameId), ...outcomeReads(from, released.gameId)]).toEqual([]);
+  });
+
+  it('a fill’s line that the disk refuses: the saved cursor has not moved past the fill, and a fresh start from disk records the fill once', async () => {
+    const refusal = new Error('the disk refused the fill’s line');
+    const saved = (): MakerState['cursor'] => {
+      const loaded = loadState(maker.stateDir);
+      if (loaded.kind !== 'state') throw new Error(`the saved state: ${loaded.kind === 'unreadable' ? loaded.detail : 'none'}`);
+      return loaded.state.cursor;
+    };
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const before = saved();
+    await cent(game.gameId);
+    const [fill] = (await census()).filter((f) => f.args.gameId === game.gameId);
+    if (fill === undefined) throw new Error('no fill in the census');
+    expect(before.next).toBeLessThanOrEqual(fill.blockNumber);
+    const writer = maker.deps.writer;
+    const write = writer.write.bind(writer);
+    let refused = 0;
+    writer.write = (kind: Parameters<typeof write>[0], payload: Parameters<typeof write>[1]): void => {
+      if (kind === 'fill' && String(payload?.transactionHash).toLowerCase() === fill.transactionHash && Number(payload?.logIndex) === fill.logIndex) {
+        refused += 1;
+        throw refusal;
+      }
+      write(kind, payload);
+    };
+    try {
+      await expect(maker.pass()).rejects.toBe(refusal);
+      const atRefusal = saved();
+      const lines = mr.events(maker).filter((e) => e.kind === 'fill' && String(e.transactionHash).toLowerCase() === fill.transactionHash && Number(e.logIndex) === fill.logIndex);
+      console.log(`# the saved cursor before the fill ${before.next}, the fill's block ${fill.blockNumber}, the saved cursor at the refusal ${atRefusal.next}; refusals ${refused}, the fill's lines in the log ${lines.length}`);
+      expect([refused, lines.length]).toEqual([1, 0]);
+      expect(atRefusal.next).toBeLessThanOrEqual(fill.blockNumber);
+    } finally {
+      writer.write = write;
+    }
+    maker = await mr.restart(maker);
+    await maker.pass();
+    await maker.pass();
+    const rows = rowFor(table(), fill);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.repeats).toBe(0);
+    expect(maker.state().fills.filter((f) => f.fill.transactionHash.toLowerCase() === fill.transactionHash)).toHaveLength(1);
   });
 });
 

@@ -42,7 +42,7 @@
 {"id": "N6-3", "class": "red"},
 {"id": "N6-4", "class": "red"},
 {"id": "N6-5", "class": "red"},
-{"id": "N6-6", "class": "red", "allowedHook": {"file": "tests/rig/restart.rig.ts", "error": "Error", "frames": ["tests/rig/maker.ts:451", "tests/rig/restart.rig.ts:45"], "skipped": 28}},
+{"id": "N6-6", "class": "red", "allowedHook": {"file": "tests/rig/restart.rig.ts", "error": "Error", "frames": ["tests/rig/maker.ts:451", "tests/rig/restart.rig.ts:45"], "skipped": 29}},
 {"id": "N6-8", "class": "red"},
 {"id": "N6-9", "class": "red"},
 {"id": "N6-10", "class": "red"},

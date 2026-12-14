@@ -976,7 +976,16 @@
    "typecheck": [
     "TS2367 src/loop/pass.ts:486"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/stop.rig.ts",
+     "test": "the start's stops after a post the courier never received > a quote's post blocked before the courier, unexpired and at the current version, then a restart with no shutdown: the start's stops name the quotes the courier carries and neither of the two it never received; those two are absent from the courier, and Flow A's budget row is the same before and after each start stop",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/stop.rig.ts:202"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-1",
@@ -992,7 +1001,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/restart.rig.ts",
+     "test": "a start stop with no known answer, on a rig of its own > a restart whose start stop is delivered and its answer lost, beside a fresh tied game that every other gate lets through: a complete pass with that stop still open, nothing signed and nothing posted, the fresh game's included; once that stop is answered, the fresh game's two sides signed at the full size and admitted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/restart.rig.ts:1378"
+     ]
+    }
+   ]
   },
   {
    "id": "N6-2",
@@ -1834,7 +1852,16 @@
    "typecheck": [
     "TS2367 src/loop/pass.ts:486"
    ],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "the start's stops after a move whose posts the courier never received, on a rig of its own > a move's two replacement posts blocked before the courier, unexpired and at the current version, then a restart with no shutdown: the start's stops name the quotes the courier carries and neither of the two it never received; those two are absent from the courier, and Flow A's budget row is the same before and after each start stop",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:452"
+     ]
+    }
+   ]
   },
   {
    "id": "N8-1b",

@@ -7,6 +7,14 @@
   {
    "id": "N6-7",
    "why": "Its plant was inert: each pass made its timed start anew, so its timed end could never fall. N6-7b plants the timed end from the hold's first judged block."
+  },
+  {
+   "id": "N1-5",
+   "why": "Its plant missed the fault it was cut for: it handed the detecting pass's lines to the decision and to the books, but each signature is still sized from the signing pass's own cut, and the case that reads the replacement's size survives it. N1-5c plants the same stale lines where the signature is sized."
+  },
+  {
+   "id": "N1-5b",
+   "why": "Its plant was N1-5's with a mark that its path was reached, and it missed the same fault for the same reason. N1-5c plants the same stale lines where the signature is sized."
   }
  ],
  "rows": [
@@ -90,37 +98,6 @@
      "target": "src/policy/ledger.ts",
      "beforeSha256": "0f5a65404b1179fd3d75ac4d2427bc0556720c71b49cecc77dc505302aa450e2",
      "afterSha256": "252fdf81e7973aa103dfeab169ebe2189c780af8b9c7fb7085b64ba4c29766c3"
-    }
-   ],
-   "typecheck": [],
-   "witnesses": []
-  },
-  {
-   "id": "N1-5",
-   "config": "rig",
-   "tests": [
-    "tests/rig/room.rig.ts"
-   ],
-   "sites": [
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
-     "afterSha256": "35258154c4e53ea63a61c51d013b6093f22da48ba0d2a59366a26b543df16927"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "9f6e587e1eeb8ef9a4ec847a6c6ee5b5a17ce707d3c8c0d686018f9ccdd706ae",
-     "afterSha256": "f548b660922d010ee1503de7d1e2f8539e9fdd5dea8d9e65b40ffc1aa87e8ec7"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "07dbba53bd5a861e2671774e03217691ac4e17ea1beb939af3a1de622aed4d48",
-     "afterSha256": "59568c7f4b60802346e4955cefd994ed480e20fd26489ea6cd01d53fe856aa1c"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "7eea024d4b71ed5f0a9a8f4f3d5356141cb7cef73b20bbd9790130f34a837381",
-     "afterSha256": "9c8273834f7a3cf025bb5711e95584a11ec32c09adcaa4839b5dd546cd74794a"
     }
    ],
    "typecheck": [],
@@ -1996,37 +1973,6 @@
      ]
     }
    ]
-  },
-  {
-   "id": "N1-5b",
-   "config": "rig",
-   "tests": [
-    "tests/rig/room.rig.ts"
-   ],
-   "sites": [
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "112819ab22bfd3b6e7227a13c4d6793da45918fba511f34eef26069d76957f1b",
-     "afterSha256": "35258154c4e53ea63a61c51d013b6093f22da48ba0d2a59366a26b543df16927"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "9f6e587e1eeb8ef9a4ec847a6c6ee5b5a17ce707d3c8c0d686018f9ccdd706ae",
-     "afterSha256": "9c7006a422bba2f36fe485a40282d174724a2b37d28be351da2c6417218fcadb"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "07dbba53bd5a861e2671774e03217691ac4e17ea1beb939af3a1de622aed4d48",
-     "afterSha256": "59568c7f4b60802346e4955cefd994ed480e20fd26489ea6cd01d53fe856aa1c"
-    },
-    {
-     "target": "src/loop/pass.ts",
-     "beforeSha256": "7eea024d4b71ed5f0a9a8f4f3d5356141cb7cef73b20bbd9790130f34a837381",
-     "afterSha256": "9c8273834f7a3cf025bb5711e95584a11ec32c09adcaa4839b5dd546cd74794a"
-    }
-   ],
-   "typecheck": [],
-   "witnesses": []
   },
   {
    "id": "N3-9",

@@ -1,1 +1,0 @@
-    return (DETECTING.get(this.#memory) ?? r.cut.lines).map((l) => lineBookAt(l, this.state.fills, r.finalTip.number, counted));

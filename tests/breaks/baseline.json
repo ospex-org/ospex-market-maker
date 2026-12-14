@@ -3,7 +3,6 @@
 {"id": "N1-2", "class": "red-elsewhere", "first": {"file": "tests/rig/size.rig.ts", "test": "the size and the directional limit > eleven cent takes on the Celtics empty the Bucks spread quote at 204: risk 100,000 and profit 104,000 on chain, no Bucks quote, the Celtics quote at 100,000; one cent on the Bucks in a block above the final block frees nothing yet; final, it frees 9,984, and the next pass posts 9,900", "error": "AssertionError", "frames": ["tests/rig/size.rig.ts:75"]}},
 {"id": "N1-3", "class": "red"},
 {"id": "N1-4", "class": "red-elsewhere", "first": {"file": "tests/rig/room.rig.ts", "test": "the room it signs > a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400", "error": "AssertionError", "frames": ["tests/rig/room.rig.ts:189"]}},
-{"id": "N1-5", "class": "survived"},
 {"id": "N1-6", "class": "red"},
 {"id": "N1-7", "class": "red"},
 {"id": "N1-8", "class": "red"},
@@ -76,7 +75,6 @@
 {"id": "N6-7b", "class": "red"},
 {"id": "N7-3r", "class": "red"},
 {"id": "N9-2b", "class": "red"},
-{"id": "N1-5b", "class": "survived"},
 {"id": "N3-9", "class": "red"},
 {"id": "N3-10", "class": "red"},
 {"id": "N1-5c", "class": "red"}

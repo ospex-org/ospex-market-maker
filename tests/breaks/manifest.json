@@ -1354,7 +1354,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/cap.rig.ts",
+     "test": "a renewal after the trip, on a rig of its own: the next block's time set by the test, before the quotes' expiry and within one pass of it > the cap trips at 57,600 with A's 42,400 and B's 100,000 left, and B takes a cent after it; one second before the quotes' expiry, at their ticks, both stops are answered as renewals with nothing signed at that pass; the next pass renews A at 42,400 and B at 90,400, each posted and listed within what the trip left it less what has filled since",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cap.rig.ts:599"
+     ]
+    }
+   ]
   },
   {
    "id": "N7-2",
@@ -1457,7 +1466,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/cap.rig.ts",
+     "test": "the frozen budget of a side partly filled at the trip, on a rig of its own: what its fills since the trip took is never posted again > A part filled when the cap trips, 57,600 matched with 142,400 left; A's fills after the trip use up its 42,400, and B's final cent leaves room on A that the freeze alone holds back; repriced on the same line, B's stop is answered as a move and A gets nothing, then B gets 90,400; nothing on A through a clean restart and B's renewal, with the same trip and allotments throughout",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cap.rig.ts:500"
+     ]
+    }
+   ]
   },
   {
    "id": "N8-1",

@@ -1534,7 +1534,16 @@
     }
    ],
    "typecheck": [],
-   "witnesses": []
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > a fill’s line that the disk refuses: the saved cursor has not moved past the fill, and a fresh start from disk records the fill once",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/fills.rig.ts:310"
+     ]
+    }
+   ]
   },
   {
    "id": "N8-4",

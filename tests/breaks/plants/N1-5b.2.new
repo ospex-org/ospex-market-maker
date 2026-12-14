@@ -1,1 +1,0 @@
-        cut: { ...r.cut, lines: DETECTING.has(this.#memory) ? (process.stderr.write(`N1-5b: decide sized from the detecting pass's lines at H ${r.H.number}\n`), DETECTING.get(this.#memory) ?? r.cut.lines) : r.cut.lines },

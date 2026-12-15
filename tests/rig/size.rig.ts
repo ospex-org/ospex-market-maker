@@ -10,7 +10,7 @@ import { MIN_ODDS_TICK } from '../../src/pricing/constants.js';
 import { loadState, saveState } from '../../src/state/v3/index.js';
 import { receiptOnceMined } from './chain.js';
 import type { FeedOdds } from './feed.js';
-import { CENT, DAY, START_BEFORE_DATE, intercepting, openReleased, postsOn, startMakerRig, viewAnsweredAt, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, DAY, START_BEFORE_DATE, intercepting, openReleased, postsArrived, postsOn, startMakerRig, viewAnsweredAt, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bet crossing a quote at 204 risks 104 a lot; its highest crossing tick is 196: (204 − 100)(196 − 100) = 9,984 ≤ 10,000. */
 const CROSS_204 = 196;
@@ -58,6 +58,7 @@ describe('the size and the directional limit', () => {
     console.log(`# the eleven takes: ${fills.join(', ')}`);
     expect(fills.every((s) => s === 'confirmed')).toBe(true);
     expect(await mr.position(spreadGame.gameId, spread, -35, 0)).toEqual({ risk: 100_000n, profit: 104_000n });
+    const emptied = mark();
     await maker.pass();
     const after = await mr.book(spreadGame.gameId);
     expect(own(after, spread, 0)).toEqual([]);
@@ -69,10 +70,15 @@ describe('the size and the directional limit', () => {
     expect(await mr.position(spreadGame.gameId, spread, -35, 1)).toEqual({ risk: 9_600n, profit: 9_984n });
     await maker.pass();
     expect(own(await mr.book(spreadGame.gameId), spread, 0)).toEqual([]);
+    const whileEmpty = signedAndPosted(emptied, spreadGame.gameId, 0);
     mr.finalLag(0n);
     await maker.pass();
     const freed = own(await mr.book(spreadGame.gameId), spread, 0);
     expect(freed.map((q) => [q.oddsTick, q.remaining])).toEqual([[204, '9900']]);
+    expect(whileEmpty).toEqual({ signed: 0, posts: 0 });
+    const freedSince = signedAndPosted(emptied, spreadGame.gameId, 0);
+    expect(freedSince.signed).toBeGreaterThan(0);
+    expect(freedSince.posts).toBeGreaterThan(0);
   });
 
   it('the moneyline at 157 and 290, literal legs: 50,000 of the Bucks filled against 28,500, 80,000 of the Celtics; the re-signed Celtics quote is 48,500, and filled whole the worst loss is 100,000', async () => {
@@ -168,6 +174,7 @@ describe('a reorganised fill, on a rig of its own', () => {
     const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [cent.hash])) as Hex;
     const dropped = (await receiptOnceMined(mr.rig, cent.hash)).blockHash.toLowerCase();
     const lines = mr.events(maker).length;
+    const arrivedAboveF = mr.courier.arrived.length;
     await maker.pass();
     await maker.pass();
     expect(fillsOf(cent.hash)).toEqual([[dropped, true]]);
@@ -190,11 +197,14 @@ describe('a reorganised fill, on a rig of its own', () => {
       [again, true],
     ]);
     expect(signedBucks(lines)).toEqual([]);
+    const postedAboveF = postsArrived(mr, arrivedAboveF, { gameId: game.gameId, side: 0 });
 
     mr.finalLag(0n);
     await mr.rig.mine(1);
     await maker.pass();
     expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
+    expect(postedAboveF).toBe(0);
+    expect(postsArrived(mr, arrivedAboveF, { gameId: game.gameId, side: 0 })).toBeGreaterThan(0);
   });
 
   it("H on a branch whose Celtics cent would free Bucks room, F read in the same batch from another branch, at H's height and without that fill, F's version answered from that branch by a node that disagrees with itself: no Bucks signature and no Bucks post, the pass incomplete and recorded; again with no stored F; control, H and F on one chain with the fill final: 9,900 of Bucks", async () => {
@@ -236,6 +246,7 @@ describe('a reorganised fill, on a rig of its own', () => {
     });
     const lines = mr.events(maker).length;
     const seen = mr.courier.seen.length;
+    const arrivedApart = mr.courier.arrived.length;
     try {
       const apart = await maker.pass();
       const recorded = mr.events(maker).slice(lines).filter((e) => e.kind === 'notWorking');
@@ -252,11 +263,14 @@ describe('a reorganised fill, on a rig of its own', () => {
     } finally {
       undo();
     }
+    const postedApartAndNoF = postsArrived(mr, arrivedApart, { gameId: game.gameId, side: 0 });
     await mr.rig.mine(1);
     await maker.pass();
     await mr.rig.mine(1);
     await maker.pass();
     expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
+    expect(postedApartAndNoF).toBe(0);
+    expect(postsArrived(mr, arrivedApart, { gameId: game.gameId, side: 0 })).toBeGreaterThan(0);
   });
 });
 
@@ -311,6 +325,8 @@ describe('the header order on a fresh line, on a rig of its own', () => {
     const nodeAt = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     const ahead = nodeAt + BigInt(COURIER_AHEAD_BLOCKS);
     mr.holdNodeAt(nodeAt);
+    const arrivedHeld = mr.courier.arrived.length;
+    let postedBehind: number | null = null;
     try {
       await mr.rig.mine(COURIER_AHEAD_BLOCKS);
       const one = await passLines();
@@ -325,6 +341,7 @@ describe('the header order on a fresh line, on a rig of its own', () => {
       expect(before).toHaveLength(1);
 
       await mr.makeRow({ key: fresh.key, home: fresh.home, away: fresh.away, date, odds: { moneyline: null, total: null } });
+      const arrivedBehind = mr.courier.arrived.length;
       const behind = await passLines();
       const recorded = behind.lines.filter((e) => e.kind === 'notWorking');
       console.log(`# the node behind the courier's block: ${JSON.stringify(behind.report)}; recorded ${JSON.stringify(recorded.map((e) => [e.what, e.state, e.detail]))}`);
@@ -333,6 +350,7 @@ describe('the header order on a fresh line, on a rig of its own', () => {
       expect(behind.signedAt).toEqual([]);
       expect(behind.postedAt).toEqual([]);
       expect(counted()).toEqual(before);
+      postedBehind = postsArrived(mr, arrivedBehind);
     } finally {
       mr.holdNodeAt(null);
     }
@@ -343,6 +361,8 @@ describe('the header order on a fresh line, on a rig of its own', () => {
     expect(freshSigned.filter((e) => BigInt(headerOf(e)) < ahead)).toEqual([]);
     expect(past.postedAt.length).toBeGreaterThan(0);
     expect(past.signedAt.filter((n) => n >= Math.min(...past.postedAt))).toEqual([]);
+    expect(postedBehind).toBe(0);
+    expect(postsArrived(mr, arrivedHeld, { gameId: freshId })).toBeGreaterThan(0);
   });
 });
 
@@ -424,6 +444,7 @@ describe('profit not yet final, on a rig of its own', () => {
     expect((await mr.position(game.gameId, spread, -35, 1)).profit).toBe(CENT_PROFIT);
     const lines = mr.events(maker).length;
     const seen = mr.courier.seen.length;
+    const arrivedCeltics = mr.courier.arrived.length;
     await maker.pass();
     await maker.pass();
     console.log(`# a cent of Celtics above F: Bucks signed ${JSON.stringify(signedBucks(lines).map((e) => (e.order as { riskAmount: string }).riskAmount))}, Bucks posts ${postsOn(mr, seen, game.gameId, 0)}`);
@@ -437,6 +458,7 @@ describe('profit not yet final, on a rig of its own', () => {
     expect(again).not.toBe(dropped);
     await maker.pass();
     await maker.pass();
+    const postedOnBucks = postsArrived(mr, arrivedCeltics, { gameId: game.gameId, side: 0 });
     const marked = mr.events(maker).slice(lines).filter((e) => e.kind === 'fillMarked');
     expect(marked.map((e) => [String(e.identity).split(':')[0], String(e.identity).split(':')[1], e.canonical])).toEqual([[dropped, cent.hash.toLowerCase(), false]]);
     expect(fillsOf(cent.hash)).toEqual([
@@ -449,5 +471,26 @@ describe('profit not yet final, on a rig of its own', () => {
     await mr.rig.mine(1);
     await maker.pass();
     expect(signedBucks(lines).map((e) => BigInt(String((e.order as { riskAmount: string }).riskAmount)))).toEqual([FREED_LOTS]);
+    expect(postedOnBucks).toBe(0);
+    expect(postsArrived(mr, arrivedCeltics, { gameId: game.gameId, side: 0 })).toBeGreaterThan(0);
   });
 });
+
+/** Where the maker's record and the courier's arrivals stand: a phase's signatures and posts are counted from a mark. */
+interface Mark {
+  lines: number;
+  arrived: number;
+}
+
+function mark(): Mark {
+  return { lines: mr.events(maker).length, arrived: mr.courier.arrived.length };
+}
+
+/** Flow A's signatures, and its posts as they arrived at the courier, on one side of a game since a mark. */
+function signedAndPosted(from: Mark, gameId: bigint, side: 0 | 1): { signed: number; posts: number } {
+  const signed = mr
+    .events(maker)
+    .slice(from.lines)
+    .filter((e) => e.kind === 'quoteSigned' && String((e.order as { gameId?: unknown }).gameId) === gameId.toString() && Number((e.order as { positionType?: unknown }).positionType) === side);
+  return { signed: signed.length, posts: postsArrived(mr, from.arrived, { gameId, side }) };
+}

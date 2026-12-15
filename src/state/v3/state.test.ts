@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Address, Hex } from 'viem';
@@ -7,9 +7,12 @@ import { describe, expect, it } from 'vitest';
 import type { Fill } from '../../chain/index.js';
 import { fillIdentity } from '../../policy/ledger.js';
 import { dayFileName, EventWriter, readMonth } from '../../records/index.js';
+import { QUOTE_LOOKBACK_DAYS } from '../../records/quote.js';
 import {
   decodeState,
   encodeState,
+  fillEvent,
+  fillLineWriter,
   loadState,
   loggedFillIdentities,
   recordDropped,
@@ -190,6 +193,55 @@ describe('every fill is in the record once, the event before the cursor', () => 
     ]);
     const kinds = readMonth(dir, '2026-12').lines.map((l) => (l.kind === 'event' ? `${l.event.kind}:${String(l.event.identity)}` : l.why));
     expect(kinds).toEqual([`fill:${census[0]}`, `fill:${census[1]}`, `fillMarked:${census[1]}`, `fill:${fillIdentity(included)}`]);
+  });
+});
+
+/** A fair chance as a `quoteSigned` line writes it: −110 against −110, 110·210 = 23,100 over 46,200. */
+const FAIR = { n: '23100', d: '46200' };
+
+/** What the pass first observed, as the fill lines' writer is given it: the fill's identity stands in; the reading's own cases are the pass's. */
+const observed = (f: Fill): { seen: string } => ({ seen: fillIdentity(f) });
+
+/** The event log of a state folder on the cases' fixed clock. */
+const writerAt = (dir: string): EventWriter => new EventWriter(dir, () => new Date(NOW));
+
+describe('a fill’s line through the pass’s writer: its quote’s fair chance from the log', () => {
+  it('each line adds the quote’s fair chance as its line holds it, or why there is none, to the line it writes today; every line is written, the cursor moves, and another kind is written as it is', () => {
+    const { dir, deps } = rig();
+    saveState(dir, emptyState());
+    const signed = fill(CURSOR, 0xa0, 1);
+    const unreadable = fill(CURSOR, 0xa0, 2, { logIndex: 1 });
+    const absent = fill(CURSOR, 0xa0, 3, { logIndex: 2 });
+    const read = [signed, unreadable, absent];
+    writerAt(dir).write('quoteSigned', { orderHash: signed.orderHash, fair: FAIR });
+    writerAt(dir).write('quoteSigned', { orderHash: unreadable.orderHash, fair: { n: '23100' } });
+    const port = fillLineWriter(writerAt(dir), read, observed, new Date(NOW));
+    const after = recordFills(emptyState(), read, CURSOR + 1n, { ...deps, writer: port });
+    const lines = readMonth(dir, '2026-12').lines.flatMap((l) => (l.kind === 'event' && l.event.kind === 'fill' ? [l.event] : []));
+    expect(lines).toEqual([
+      { at: NOW, kind: 'fill', ...fillEvent(signed), quoteFair: FAIR, firstObserved: observed(signed) },
+      { at: NOW, kind: 'fill', ...fillEvent(unreadable), quoteFair: { unavailable: 'quoteFairUnreadable' }, firstObserved: observed(unreadable) },
+      { at: NOW, kind: 'fill', ...fillEvent(absent), quoteFair: { unavailable: 'quoteNotInLog', daysLookedBack: QUOTE_LOOKBACK_DAYS }, firstObserved: observed(absent) },
+    ]);
+    expect(restart(dir).state.cursor.next).toBe(CURSOR + 1n);
+    recordDropped(after, CURSOR - 1n, () => false, { ...deps, writer: port });
+    const marked = readMonth(dir, '2026-12').lines.flatMap((l) => (l.kind === 'event' && l.event.kind === 'fillMarked' ? [l.event] : []));
+    expect(marked).toEqual(read.map((f) => ({ at: NOW, kind: 'fillMarked', identity: fillIdentity(f), canonical: false, commonCut: (CURSOR - 1n).toString() })));
+  });
+
+  it('a day file of the month before that the lookup cannot decompress: the read throws before the fill’s line is written and before the state is saved, as a refused write does; with the file moved aside, the same read records the fill once and the cursor moves', () => {
+    const { dir, deps } = rig();
+    saveState(dir, emptyState());
+    const f = fill(CURSOR, 0xa0, 1);
+    const broken = join(dir, `${dayFileName('2026-11-30')}.gz`);
+    writeFileSync(broken, 'not gzip');
+    const port = () => fillLineWriter(writerAt(dir), [f], observed, new Date(NOW));
+    expect(() => recordFills(emptyState(), [f], CURSOR + 1n, { ...deps, writer: port() })).toThrow(/incorrect header check/);
+    expect([logCensus(dir).size, restart(dir).state.cursor.next]).toEqual([0, CURSOR]);
+    renameSync(broken, join(dir, 'moved-aside.gz'));
+    const again = restart(dir);
+    recordFills(again.state, [f], CURSOR + 1n, { ...again.deps, writer: port() });
+    expect([logCensus(dir), restart(dir).state.cursor.next]).toEqual([new Map([[fillIdentity(f), 1]]), CURSOR + 1n]);
   });
 });
 

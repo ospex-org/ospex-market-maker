@@ -130,6 +130,9 @@ export class EventWriter {
   }
 }
 
+/** The event log as a step that writes lines and reads none is given it. */
+export type EventPort = Pick<EventWriter, 'write'>;
+
 /** The short lines the maker prints to stdout for the service's journal, by name. */
 export const LIFECYCLE_LINES = ['started', 'start refused', 'stops at start', 'posted', 'not working', 'cap held', 'held: records lost', 'resumed'] as const;
 export type LifecycleLine = (typeof LIFECYCLE_LINES)[number];
@@ -183,9 +186,27 @@ export function readMonth(folder: string, month: string): { lines: ReadLine[]; o
   }
   const lines: ReadLine[] = [];
   for (const day of [...days.keys()].sort()) {
-    const path = join(folder, dayFileName(day));
-    const text = days.get(day)?.compressed === true ? gunzipSync(readFileSync(`${path}.gz`)).toString('utf8') : readFileSync(path, 'utf8');
-    for (const raw of text.split('\n')) if (raw !== '') lines.push(placeLine(day, raw));
+    for (const line of linesOfDay(folder, day, days.get(day)?.compressed === true)) lines.push(line);
   }
   return { lines, otherFiles: otherFiles.sort() };
+}
+
+/** Every line of one day file, in order, from its compressed form or from its plain one. */
+function linesOfDay(folder: string, day: string, compressed: boolean): ReadLine[] {
+  const path = join(folder, dayFileName(day));
+  const text = compressed ? gunzipSync(readFileSync(`${path}.gz`)).toString('utf8') : readFileSync(path, 'utf8');
+  return text
+    .split('\n')
+    .filter((raw) => raw !== '')
+    .map((raw) => placeLine(day, raw));
+}
+
+/**
+ * Every line of one UTC day's file, `YYYY-MM-DD`, read as `readMonth` reads that day: the compressed form where the
+ * day has one, and no line where it has neither.
+ */
+export function readDay(folder: string, day: string): ReadLine[] {
+  const path = join(folder, dayFileName(day));
+  if (existsSync(`${path}.gz`)) return linesOfDay(folder, day, true);
+  return existsSync(path) ? linesOfDay(folder, day, false) : [];
 }

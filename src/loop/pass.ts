@@ -8,17 +8,17 @@ import { HAND_STEP, judgeHold } from '../hold/release.js';
 import { budgetOf, capMessage, consumedSinceTrip, droppedAboveFinal, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
 import { filledByHash, filledFinal, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
 import { checkMoney } from '../policy/money.js';
-import type { Market, MarketPrice } from '../policy/price.js';
+import type { Market, MarketPrice, MarketRefusal, ServedNumbers } from '../policy/price.js';
 import { chooseLowest, type TieAnswer, type Tied } from '../policy/tie.js';
 import { printLifecycle, type EventWriter } from '../records/index.js';
 import type { Settings } from '../settings/index.js';
-import { recordDropped, recordFills, type MakerState, type StoredReservation, type StoredTrip } from '../state/v3/index.js';
+import { fillLineWriter, recordDropped, recordFills, type MakerState, type StoredReservation, type StoredTrip } from '../state/v3/index.js';
 import type { PhaseOutcome } from './budget.js';
 import { asReservation, bookOf, decide, isOnMarket, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type StopReason, type Want, type WantKind } from './decide.js';
 import { runReport, type Episodes } from './episodes.js';
 import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
-import { distinctLines, lineOfPrice, priceGame } from './markets.js';
+import { distinctLines, lineOfPrice, marketOf, priceGame } from './markets.js';
 import type { BlockMark, ReadInput, ReadResult } from './reads.js';
 import { fillSettlement, marketKey, OUTCOME, type MarketAt } from './settle.js';
 
@@ -405,7 +405,7 @@ class PassWork {
   /** The fills of a pass: dropped blocks marked first, then the fills read recorded before the cursor moves, then finality. */
   #recordFills(r: ReadResult): void {
     const { writer, logged, now, save } = this.#deps;
-    const fillDeps = { writer, logged, now, save };
+    const fillDeps = { writer: fillLines(writer, r, this.#deps), logged, now, save };
     let state = this.state;
     const dropped = r.blocks.filter((b) => !b.onChain);
     let next = r.cursorNext;
@@ -899,4 +899,76 @@ export async function stopEverything(state: MakerState, memory: LoopMemory, deps
   const live = work.res.filter((s) => s.state === 'live').map((s) => ({ hash: s.orderHash, reason: 'shutdown' as const }));
   const stopped = await work.sendStops(live);
   return { state: work.state, stopped };
+}
+
+/** The source a fill's first-observed reading names: the feed, by its game key. */
+const READING_SOURCE = 'feed';
+
+/** Why a fill's line holds no reading first observed, by the log's names. */
+const READING_UNAVAILABLE = {
+  gameNotRead: 'gameNotRead',
+  feedUnavailable: 'feedUnavailable',
+  numbersMissing: 'numbersMissing',
+  lineNotPresent: 'lineNotPresent',
+  priceRefused: 'priceRefused',
+} as const;
+
+/** A game's odds as the pass read them: the feed's answer, numbers or not. */
+type OddsRead = ReadResult['odds'][number]['answer'];
+
+/**
+ * What the pass first observed for a fill, at `passAt`: the feed's numbers for the fill's game, market and line, with
+ * the feed's game key and its own three times as it served them, and the fill's side's fair chance worked from them by
+ * the pricing; or why there is none, with the numbers served where the feed served some.
+ */
+type FirstObserved = { passAt: string } & (
+  | {
+      source: typeof READING_SOURCE;
+      key: string;
+      served: ServedNumbers;
+      stamps: Record<'upstreamLastUpdated' | 'pollCapturedAt' | 'changedAt', string>;
+      fair: { n: string; d: string };
+    }
+  | { unavailable: typeof READING_UNAVAILABLE.gameNotRead }
+  | { unavailable: typeof READING_UNAVAILABLE.feedUnavailable; answer: Exclude<OddsRead['kind'], 'odds'> }
+  | { unavailable: typeof READING_UNAVAILABLE.numbersMissing | typeof READING_UNAVAILABLE.lineNotPresent; served: ServedNumbers }
+  | { unavailable: typeof READING_UNAVAILABLE.priceRefused; refusal: MarketRefusal; served: ServedNumbers }
+);
+
+/**
+ * The reading a pass first observed for a fill: the pass's own odds answer for the fill's game, priced by `priceGame`
+ * as the pass prices it, at the fill's market and line; the fair chance is the fill's side's. Nothing is read from or
+ * written to the pricing memory.
+ */
+function firstObserved(fill: Fill, odds: ReadResult['odds'], pricing: { set: BettingSet; marginBps: number }, at: Date): FirstObserved {
+  const passAt = at.toISOString();
+  const answer = odds.find((o) => o.gameId === fill.gameId)?.answer;
+  if (answer === undefined) return { passAt, unavailable: READING_UNAVAILABLE.gameNotRead };
+  if (answer.kind !== 'odds') return { passAt, unavailable: READING_UNAVAILABLE.feedUnavailable, answer: answer.kind };
+  const market = marketOf(pricing.set, fill.scorer);
+  const price = priceGame(answer, pricing.marginBps).find((p) => p.market === market);
+  if (market === null || price === undefined) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: {} };
+  if (price.kind === 'refused' && price.reason === 'NUMBERS_MISSING') return { passAt, unavailable: READING_UNAVAILABLE.numbersMissing, served: price.served };
+  if (price.kind === 'refused') return { passAt, unavailable: READING_UNAVAILABLE.priceRefused, refusal: price.reason, served: price.served };
+  const side = price.lineTicks === fill.lineTicks ? price.sides[fill.makerPositionType] : undefined;
+  const numbers = answer[market];
+  if (side === undefined || numbers === null) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: price.served };
+  const { upstreamLastUpdated, pollCapturedAt, changedAt } = numbers.at;
+  return {
+    passAt,
+    source: READING_SOURCE,
+    key: answer.gameId,
+    served: price.served,
+    stamps: { upstreamLastUpdated: upstreamLastUpdated.served, pollCapturedAt: pollCapturedAt.served, changedAt: changedAt.served },
+    fair: { n: side.fair.n.toString(), d: side.fair.d.toString() },
+  };
+}
+
+/**
+ * The log as a pass's `#recordFills` writes a read's fills to it: each fill line with its quote's fair chance from the
+ * log and the reading this pass first observed for the fill, both at one instant of the pass.
+ */
+export function fillLines(writer: EventWriter, r: Pick<ReadResult, 'matched' | 'odds'>, deps: { set: BettingSet; settings: Pick<Settings, 'marginBps'>; now: () => Date }) {
+  const at = deps.now();
+  return fillLineWriter(writer, r.matched, (fill) => firstObserved(fill, r.odds, { set: deps.set, marginBps: deps.settings.marginBps }, at), at);
 }

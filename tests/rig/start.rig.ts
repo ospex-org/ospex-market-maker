@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { startMakerRig, type MakerRig } from './maker.js';
+import { postsArrived, startMakerRig, type MakerRig } from './maker.js';
 
 /** Passes run after the release, to show "resumed" is written once. */
 const PASSES_AFTER = 2;
@@ -21,6 +21,7 @@ afterAll(async () => {
 describe('the first start', () => {
   it('holds, signs nothing, and reports the hold with its id and the hand step; once the hand step is final, resumes once, naming its hash, and quotes', async () => {
     const game = await mr.tiedGame();
+    const arrivedBefore = mr.courier.arrived.length;
     const maker = await mr.open();
     await maker.pass();
     await maker.pass();
@@ -32,6 +33,7 @@ describe('the first start', () => {
     expect(held.filter((e) => e.kind === 'recordsLost')).toEqual([expect.objectContaining({ holdId, step: 'ospex-mm v3 cancel-held' })]);
     expect(maker.printed.join('')).toContain(`held: records lost: hold ${holdId}`);
     expect(await mr.book(game.gameId)).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedBefore);
 
     const step = await mr.handStep(maker);
     expect(step).toMatchObject({ kind: 'sent', holdId, n: 1, broadcast: 'accepted' });
@@ -58,5 +60,7 @@ describe('the first start', () => {
         [2245, 1, 208, '100000'],
       ].sort(),
     );
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 });

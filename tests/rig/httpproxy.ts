@@ -22,6 +22,11 @@ export interface HttpProxy {
   seen: Array<{ method: string; path: string; status: number; taken: Taken | null }>;
   /** Each request's own JSON body, in the order received, beside `seen`'s entry of the same index. */
   bodies: unknown[];
+  /**
+   * Every request with its JSON body, in the order it arrived, written once its body is read and before any hold, block,
+   * answer or forward: a request the courier never received, or whose answer never came, is here all the same.
+   */
+  arrived: Array<{ method: string; path: string; body: unknown }>;
   /** How many requests armed to hold are waiting now, received and not yet forwarded. */
   holding: number;
   /** Runs before a request is forwarded to the courier. */
@@ -41,7 +46,7 @@ function parsed(text: string): unknown {
 
 export async function startHttpProxy(target: string): Promise<HttpProxy> {
   const armed: Array<{ method: string; path: string; how: How }> = [];
-  const proxy: HttpProxy = { url: '', once: () => undefined, seen: [], bodies: [], holding: 0, beforeForward: null, afterAnswer: null, close: async () => undefined };
+  const proxy: HttpProxy = { url: '', once: () => undefined, seen: [], bodies: [], arrived: [], holding: 0, beforeForward: null, afterAnswer: null, close: async () => undefined };
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -50,6 +55,7 @@ export async function startHttpProxy(target: string): Promise<HttpProxy> {
         const method = req.method ?? 'GET';
         const path = req.url ?? '/';
         const body = Buffer.concat(chunks);
+        proxy.arrived.push({ method, path, body: parsed(body.toString('utf8')) });
         const i = armed.findIndex((a) => a.method === method && path.startsWith(a.path));
         const rule = i < 0 ? null : (armed.splice(i, 1)[0] as { how: How });
         const how = rule?.how ?? null;

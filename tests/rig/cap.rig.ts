@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { budgetId, budgetOf, coinText, consumedSinceTrip, frozenRoom, isAdmittedAtCap } from '../../src/policy/cap.js';
-import { CENT, GOLDEN, MOVED, MOVED_LINE, openReleased, postsOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, GOLDEN, MOVED, MOVED_LINE, openReleased, postsArrived, postsOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 const CROSS_204 = 196;
 const CAP = '0.05';
@@ -87,16 +87,19 @@ describe('the cap', () => {
 
   it('after the trip a game verified later gets no quote, room a fill frees is not posted, and a move’s replacement carries only the room released', async () => {
     const later = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const laterOpened = mark();
     await maker.pass();
     expect(await own(later.gameId)).toEqual([]);
     const before = (await own(game.gameId)).reduce((sum, q) => sum + BigInt(q.remaining), 0n);
     await cent(game.gameId, 1);
+    const freed = mark();
     await maker.pass();
     await maker.pass();
     const afterBook = await own(game.gameId);
     expect(afterBook.length).toBeGreaterThan(0);
     const after = afterBook.reduce((sum, q) => sum + BigInt(q.remaining), 0n);
     expect(after).toBeLessThanOrEqual(before - 9_600n);
+    const whileFreed = signedAndPosted(freed, game.gameId);
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();
     await mr.rig.mine(1);
@@ -106,6 +109,12 @@ describe('the cap', () => {
     expect(moved.length).toBeGreaterThan(0);
     expect(moved.every((q) => q.lineTicks === -40)).toBe(true);
     expect(moved.reduce((sum, q) => sum + BigInt(q.remaining), 0n)).toBeLessThanOrEqual(after);
+    const onLater = signedAndPosted(laterOpened, later.gameId);
+    expect(whileFreed).toEqual({ signed: 0, posts: 0 });
+    expect(onLater).toEqual({ signed: 0, posts: 0 });
+    const moving = signedAndPosted(freed, game.gameId);
+    expect(moving.signed).toBeGreaterThan(0);
+    expect(moving.posts).toBeGreaterThan(0);
   });
 
   it('the cap raised in the config and the maker restarted: new games are quoted again', async () => {
@@ -215,17 +224,22 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     expect(trip[0]).toMatchObject({ matchedAtTrip: DIME.toString(), residualAtTrip: DIME.toString() });
     await cent(g.gameId, 1);
     expect((await mr.position(g.gameId, spread, LINE, 1)).risk).toBe(A_CENT_AT_204);
+    const arrivedCent = mr.courier.arrived.length;
 
     await nothingOnA(g.gameId, 'two passes after the cent', async () => {
       await maker.pass();
       await maker.pass();
     });
+    const postedAfterCent = postsArrived(mr, arrivedCent, { gameId: g.gameId, side: 0 });
     maker = await mr.restart(maker, { cap: CAP });
+    const arrivedRestart = mr.courier.arrived.length;
     await nothingOnA(g.gameId, 'a clean restart, then two passes', async () => {
       await maker.pass();
       await maker.pass();
     });
+    const postedAfterRestart = postsArrived(mr, arrivedRestart, { gameId: g.gameId, side: 0 });
     const lines = mr.events(maker).length;
+    const arrivedRenewal = mr.courier.arrived.length;
     await nothingOnA(g.gameId, 'the renewal of B', async () => {
       const onBook = await own(g.gameId);
       expect(onBook.length).toBeGreaterThan(0);
@@ -235,26 +249,35 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
       await maker.pass();
       await maker.pass();
     });
+    const postedAtRenewal = postsArrived(mr, arrivedRenewal, { gameId: g.gameId, side: 0 });
     expect(signedOn(lines, g.gameId, 1).map((e) => BigInt(String(orderOf(e).riskAmount)))).toEqual([DIME_LESS_A_CENT]);
+    expect([postedAfterCent, postedAfterRestart, postedAtRenewal]).toEqual([0, 0, 0]);
+    expect(postsArrived(mr, arrivedRenewal, { gameId: g.gameId, side: 1 })).toBeGreaterThan(0);
   });
 
   it("control, a replacement only after genuine release: the number moves, B's stop is answered with no hand-off; no replacement at the pass of the stop, and B's 90,400 at the new line at the next pass, while A gets nothing", async () => {
     await mr.serve(g.key, { spread: MOVED });
     const seen = mr.courier.seen.length;
     const lines = mr.events(maker).length;
+    const arrivedMove = mr.courier.arrived.length;
     await maker.pass();
     const stops = mr.events(maker).slice(lines).filter((e) => e.kind === 'stopAnswer');
     console.log(`# the move's stops: ${JSON.stringify(stops.map((e) => [e.status, e.reason, e.handOff]))}`);
     expect(stops.map((e) => [e.status, e.handOff])).toEqual([['stopped', null]]);
     expect(signedOn(lines, g.gameId, 1)).toEqual([]);
     expect(await listedOn(g.gameId)).toEqual([]);
+    const postedAtStop = postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 1 });
     await mr.rig.mine(1);
     await maker.pass();
     console.log(`# the pass after the stop: B signed ${JSON.stringify(signedAt(signedOn(lines, g.gameId, 1)).map(String))}`);
+    const postedOnA = postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 0 });
     expect(signedOn(lines, g.gameId, 0)).toEqual([]);
     expect(postsOn(seen, g.gameId, 0)).toBe(0);
     expect(signedAt(signedOn(lines, g.gameId, 1))).toEqual([[MOVED_LINE, DIME_LESS_A_CENT]]);
     expect(await listedOn(g.gameId)).toEqual([[MOVED_LINE, 1, DIME_LESS_A_CENT]]);
+    expect(postedAtStop).toBe(0);
+    expect(postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 1 })).toBeGreaterThan(0);
+    expect(postedOnA).toBe(0);
   });
 
   it("control, an unresolved hand-off kept across a moved key: a cent's Cross mined and not final when the number moves again, B's stop answered with its hand-off; nothing at the new line while the Cross's block is above F, then B's 80,800 once it is final, while A gets nothing", async () => {
@@ -269,6 +292,7 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     await mr.serve(g.key, { spread: FURTHER });
     const seen = mr.courier.seen.length;
     const lines = mr.events(maker).length;
+    const arrivedMove = mr.courier.arrived.length;
     await maker.pass();
     const stops = mr.events(maker).slice(lines).filter((e) => e.kind === 'stopAnswer');
     console.log(`# the second move's stops: ${JSON.stringify(stops.map((e) => [e.status, e.reason, e.handOff]))}`);
@@ -282,6 +306,7 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     expect(signedOn(lines, g.gameId, 0)).toEqual([]);
     expect(signedOn(lines, g.gameId, 1)).toEqual([]);
     expect(await listedOn(g.gameId)).toEqual([]);
+    const postedAboveF = postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 1 });
     mr.stack.proxy.setFinal(null);
     mr.stack.proxy.finalFollows(0n);
     mr.finalLag(0n);
@@ -289,10 +314,14 @@ describe('the frozen budget on a same-market post, on a rig of its own: room tha
     await maker.pass();
     expect(await betState(String(bet.body.orderHash), 'confirmed')).toBe('confirmed');
     console.log(`# final: B signed ${JSON.stringify(signedAt(signedOn(lines, g.gameId, 1)).map(String))}`);
+    const postedOnA = postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 0 });
     expect(signedOn(lines, g.gameId, 0)).toEqual([]);
     expect(postsOn(seen, g.gameId, 0)).toBe(0);
     expect(signedAt(signedOn(lines, g.gameId, 1))).toEqual([[FURTHER_LINE, DIME_LESS_TWO_CENTS]]);
     expect(await listedOn(g.gameId)).toEqual([[FURTHER_LINE, 1, DIME_LESS_TWO_CENTS]]);
+    expect(postedAboveF).toBe(0);
+    expect(postsArrived(mr, arrivedMove, { gameId: g.gameId, side: 1 })).toBeGreaterThan(0);
+    expect(postedOnA).toBe(0);
   });
 });
 
@@ -475,7 +504,9 @@ describe('the frozen budget of a side partly filled at the trip, on a rig of its
     expect((await mr.position(g.gameId, spread, LINE, 1)).risk).toBe(A_CENT_AT_204);
     let seen = mr.courier.seen.length;
     let from = mr.events(maker).length;
+    const arrivedCent = mr.courier.arrived.length;
     await maker.pass();
+    const postedAAfterCent = postsArrived(mr, arrivedCent, { gameId: g.gameId, side: 0 });
     const state = maker.state();
     const fills = state.fills.filter((f) => f.fill.gameId === g.gameId);
     console.log(`# the pass after B's cent: ${fills.length} fills, final tip ${state.finalSeen?.number}; A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}`);
@@ -493,6 +524,7 @@ describe('the frozen budget of a side partly filled at the trip, on a rig of its
     expect(rooms.ordinary).toBeGreaterThanOrEqual(LOT_UNITS);
     seen = mr.courier.seen.length;
     from = mr.events(maker).length;
+    const arrivedRepriced = mr.courier.arrived.length;
     await maker.pass();
     console.log(`# repriced on the same line: stops ${JSON.stringify(stopsSince(from))}; A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
     expect(maker.memory.lastHeader).toBe(rooms.header);
@@ -500,8 +532,10 @@ describe('the frozen budget of a side partly filled at the trip, on a rig of its
     expect(placedSince(from, g.gameId, 0)).toEqual([]);
     expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
     expect(placedSince(from, g.gameId, 1)).toEqual([]);
+    const postedRepriced = postsArrived(mr, arrivedRepriced, { gameId: g.gameId, side: 1 });
     await mr.rig.mine(1);
     await maker.pass();
+    const postedARepriced = postsArrived(mr, arrivedRepriced, { gameId: g.gameId, side: 0 });
     const bLeft = (allotted.get(budgetId(budgetOf(line, 1))) ?? 0n) - (await mr.position(g.gameId, spread, LINE, 1)).risk;
     console.log(`# the pass after the stop: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))} of ${bLeft} left`);
     expect(bLeft).toBe(DIME_LESS_A_CENT);
@@ -514,9 +548,11 @@ describe('the frozen budget of a side partly filled at the trip, on a rig of its
     maker = await mr.restart(maker, { cap: CAP });
     seen = mr.courier.seen.length;
     from = mr.events(maker).length;
+    const arrivedRestart = mr.courier.arrived.length;
     await maker.pass();
     await mr.rig.mine(1);
     await maker.pass();
+    const postedAAfterRestart = postsArrived(mr, arrivedRestart, { gameId: g.gameId, side: 0 });
     console.log(`# a clean restart: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))}, A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
     expect(placedSince(from, g.gameId, 0)).toEqual([]);
     expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
@@ -530,14 +566,19 @@ describe('the frozen budget of a side partly filled at the trip, on a rig of its
     expect(renewalAt(expiry, await mr.rig.time(), g)).toEqual(RENEWAL_DUE);
     seen = mr.courier.seen.length;
     from = mr.events(maker).length;
+    const arrivedRenewal = mr.courier.arrived.length;
     await maker.pass();
     expect(stopsSince(from)).toEqual([[renewing.orderHash.toLowerCase(), 'stopped', 'resign']]);
     await maker.pass();
+    const postedAAtRenewal = postsArrived(mr, arrivedRenewal, { gameId: g.gameId, side: 0 });
     console.log(`# B's renewal: B signed ${JSON.stringify(placedSince(from, g.gameId, 1).map(String))}, A signed ${JSON.stringify(placedSince(from, g.gameId, 0).map(String))}, A posts ${postsOn(mr, seen, g.gameId, 0)}`);
     expect(placedSince(from, g.gameId, 1)).toEqual([['resign', bLeft]]);
     expect(placedSince(from, g.gameId, 0)).toEqual([]);
     expect(postsOn(mr, seen, g.gameId, 0)).toBe(0);
     expect(keptTrip()).toEqual(trip);
+    expect(postedRepriced).toBe(0);
+    expect(postsArrived(mr, arrivedRepriced, { gameId: g.gameId, side: 1 })).toBeGreaterThan(0);
+    expect([postedAAfterCent, postedARepriced, postedAAfterRestart, postedAAtRenewal]).toEqual([0, 0, 0, 0]);
   });
 });
 
@@ -580,6 +621,7 @@ describe("a renewal after the trip, on a rig of its own: the next block's time s
     expect(renewalAt(expiry, hTime, g)).toEqual(RENEWAL_DUE);
     const seen = mr.courier.seen.length;
     const from = mr.events(maker).length;
+    const arrivedStopping = mr.courier.arrived.length;
     const stopping = await maker.pass();
     expect(stopping.kind).toBe('complete');
     expect(maker.memory.lastHeader).toBe(hNumber);
@@ -590,6 +632,7 @@ describe("a renewal after the trip, on a rig of its own: the next block's time s
     const latest = await latestNumber();
     console.log(`# after the stops: ${JSON.stringify(oldKept().map((s) => [s.state, String(s.courierBlockAfterStop)]))}, the latest block ${latest}`);
     expect(oldKept().map((s) => s.state === 'stopped' && s.courierBlockAfterStop !== null && s.courierBlockAfterStop <= latest)).toEqual([true, true]);
+    const postedStopping = postsArrived(mr, arrivedStopping, { gameId: g.gameId });
     const stopped = mr.events(maker).length;
     await maker.pass();
     expect(oldKept()).toEqual([]);
@@ -606,5 +649,23 @@ describe("a renewal after the trip, on a rig of its own: the next block's time s
       [1, QUOTED_TICK, bLeft],
     ]);
     expect(keptTrip()).toEqual(trip);
+    expect(postedStopping).toBe(0);
+    expect(postsArrived(mr, arrivedStopping, { gameId: g.gameId })).toBeGreaterThan(0);
   });
 });
+
+/** Where the maker's record and the courier's arrivals stand: a phase's signatures and posts are counted from a mark. */
+interface Mark {
+  lines: number;
+  arrived: number;
+}
+
+function mark(): Mark {
+  return { lines: mr.events(maker).length, arrived: mr.courier.arrived.length };
+}
+
+/** Flow A's signatures, and its posts as they arrived at the courier, on a game or on one side of it, since a mark. */
+function signedAndPosted(from: Mark, gameId: bigint, side?: 0 | 1): { signed: number; posts: number } {
+  const sides: Array<0 | 1> = side === undefined ? [0, 1] : [side];
+  return { signed: sides.reduce<number>((n, s) => n + placedSince(from.lines, gameId, s).length, 0), posts: postsArrived(mr, from.arrived, { gameId, side }) };
+}

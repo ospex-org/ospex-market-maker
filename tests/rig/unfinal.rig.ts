@@ -8,7 +8,7 @@ import { USDC_DECIMALS } from '../../src/pricing/constants.js';
 import { loadState, type StoredReservation, type StoredTrip } from '../../src/state/v3/index.js';
 import { contractHash, orders, rawCall, rawHeader, receiptOnceMined } from './chain.js';
 import type { RigOrder } from './courier.js';
-import { CENT, GOLDEN, openReleased, startMakerRig, type MakerOnRig, type MakerRig } from './maker.js';
+import { CENT, GOLDEN, openReleased, postsArrived, startMakerRig, type MakerOnRig, type MakerRig } from './maker.js';
 
 /** A cent bet at this tick crosses Flow A's golden spread quotes at 204: each cent fills 9,600 of the quote's risk. */
 const CROSS_204 = 196;
@@ -210,6 +210,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       expect([q.oddsTick, q.riskAmount]).toEqual([QUOTED_TICK, DIME]);
       console.log(`# A, the quote: ${text({ orderHash: q.orderHash, account: q.account, gameId: q.gameId, scorer: q.scorer, lineTicks: q.lineTicks, positionType: q.positionType, oddsTick: q.oddsTick, riskAmount: q.riskAmount })}`);
       const fromFill = w.signed.length;
+      const arrivedFill = mr.courier.arrived.length;
       const f0 = await headNumber(mr);
       mr.finalAt(f0);
       const snap = await snapshot(mr);
@@ -236,6 +237,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       await mr.rig.mine(1);
       await w.pass('final');
       await w.pass('after final');
+      const postedOnSide = postsArrived(mr, arrivedFill, { gameId: game.gameId, side: 0 });
       const sideSigned = (await named(mr, w.signed.slice(fromFill))).filter((s) => s.gameId === game.gameId && s.positionType === 0);
       const risk = (await mr.position(game.gameId, q.scorer, q.lineTicks, 0)).risk;
       const firstFilled = await filledRisk(mr, q.orderHash);
@@ -248,6 +250,8 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       expect.soft(sideSigned).toEqual([]);
       expect.soft(risk).toBe(firstFilled);
       expect.soft(risk).toBeLessThanOrEqual(DIME);
+      expect(postedOnSide).toBe(0);
+      expect(postsArrived(mr, arrivedFill, { gameId: control.gameId })).toBeGreaterThan(0);
     } finally {
       await mr.close();
     }
@@ -263,6 +267,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const q1 = liveQuote(maker, game.gameId, 0);
       expect([q1.oddsTick, q1.riskAmount]).toEqual([QUOTED_TICK, B_SIZE_UNITS]);
       const fromFill = w.signed.length;
+      const arrivedFill = mr.courier.arrived.length;
       const f0 = await headNumber(mr);
       mr.finalAt(f0);
       const fills = await fillWhole(mr, q1.orderHash, q1.riskAmount);
@@ -292,6 +297,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const q2 = liveQuote(maker, game.gameId, 0);
       expect(q2.orderHash.toLowerCase()).toBe(next[0]?.hash);
       const fromSecond = w.signed.length;
+      const arrivedSecond = mr.courier.arrived.length;
       const f1 = await headNumber(mr);
       mr.finalAt(f1);
       await fillWhole(mr, q2.orderHash, q2.riskAmount);
@@ -300,12 +306,15 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       await mr.rig.mine(1);
       await w.pass('second final');
       await w.pass('after the second final');
+      const postedAfterSecond = postsArrived(mr, arrivedSecond, { gameId: game.gameId, side: 0 });
       const none = (await named(mr, w.signed.slice(fromSecond))).filter((s) => s.gameId === game.gameId && s.positionType === 0);
       const full = (await mr.position(game.gameId, q1.scorer, q1.lineTicks, 0)).risk;
       console.log(`# B, no lawful room: chain risk ${full}; the second quote's record ${text(maker.state().reservations.find((r) => r.orderHash === q2.orderHash) ?? null)}; signatures from its fill on: ${text(none)}`);
       expect(full).toBe(DIME);
       expect(maker.state().reservations.filter((r) => r.orderHash === q2.orderHash)).toEqual([]);
       expect(none).toEqual([]);
+      expect(postedAfterSecond).toBe(0);
+      expect(postsArrived(mr, arrivedFill, { gameId: game.gameId, side: 0 })).toBeGreaterThan(0);
     } finally {
       await mr.close();
     }
@@ -317,6 +326,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const maker = await openReleased(mr, { cap: CAP });
       const w = watch(mr, maker, 'C');
       const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+      const arrivedOpen = mr.courier.arrived.length;
       await w.pass('quoted');
       const qa = liveQuote(maker, game.gameId, 0);
       expect([qa.oddsTick, qa.riskAmount]).toEqual([QUOTED_TICK, DIME]);
@@ -333,6 +343,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const sixth = await cent(mr, qa.orderHash);
       const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [sixth.tx])) as Hex;
       const fromTrip = w.signed.length;
+      const arrivedTrip = mr.courier.arrived.length;
       await w.pass('the trip');
       const trip = savedTrip(maker);
       if (trip === null) throw new Error('the sixth cent did not trip the cap');
@@ -368,6 +379,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
         await w.pass(label);
         interval.push({ label, trip: savedTrip(maker), matched: await matched() });
       }
+      const postedOnLater = postsArrived(mr, arrivedTrip, { gameId: later.gameId });
       const caps = mr.events(maker).filter((e) => e.kind === 'capHeld' || e.kind === 'capReleased');
       const onLater = (await named(mr, w.signed.slice(fromTrip))).filter((s) => s.gameId === later.gameId);
       console.log(`# C, the trip saved at each pass: ${text(interval.map((i) => ({ label: i.label, matched: i.matched, same: text(i.trip) === text(trip), trip: i.trip })))}`);
@@ -376,6 +388,8 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       expect.soft(interval.map((i) => ({ label: i.label, trip: i.trip }))).toEqual(interval.map((i) => ({ label: i.label, trip })));
       expect.soft(caps.map((e) => e.kind)).toEqual(['capHeld']);
       expect.soft(onLater).toEqual([]);
+      expect(postedOnLater).toBe(0);
+      expect(postsArrived(mr, arrivedOpen, { gameId: game.gameId })).toBeGreaterThan(0);
     } finally {
       await mr.close();
     }
@@ -452,6 +466,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const maker = await openReleased(mr, { cap: CAP });
       const w = watch(mr, maker, 'E');
       const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+      const arrivedOpen = mr.courier.arrived.length;
       await w.pass('quoted');
       const qa = liveQuote(maker, game.gameId, 0);
       expect([qa.oddsTick, qa.riskAmount]).toEqual([QUOTED_TICK, DIME]);
@@ -472,6 +487,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       const raw = (await mr.rig.rpc('eth_getRawTransactionByHash', [sixth.tx])) as Hex;
       const bet = decodeFunctionData({ abi: mr.rig.abis.OspexCourierRelay as Abi, data: parseTransaction(raw).data ?? '0x' }).args?.[0] as { order: RigOrder; signature: Hex };
       const fromTrip = w.signed.length;
+      const arrivedTrip = mr.courier.arrived.length;
       await w.pass('the trip');
       const trip = savedTrip(maker);
       if (trip === null) throw new Error('the sixth cent did not trip the cap');
@@ -505,6 +521,7 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
         await w.pass(label);
         interval.push({ label, trip: savedTrip(maker), matched: await matched() });
       }
+      const postedOnLater = postsArrived(mr, arrivedTrip, { gameId: later.gameId });
       const final = maker.state().finalSeen;
       const records = maker
         .state()
@@ -530,6 +547,8 @@ describe('a wholly filled quote stays reserved until its fills are final, on rig
       expect(interval.map((i) => ({ label: i.label, trip: i.trip }))).toEqual(interval.map((i) => ({ label: i.label, trip })));
       expect(caps.map((e) => e.kind)).toEqual(['capHeld']);
       expect(onLater).toEqual([]);
+      expect(postedOnLater).toBe(0);
+      expect(postsArrived(mr, arrivedOpen, { gameId: game.gameId })).toBeGreaterThan(0);
     } finally {
       await mr.close();
     }

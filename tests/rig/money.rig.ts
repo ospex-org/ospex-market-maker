@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { pad, toEventSelector, type Abi, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { CENT, openReleased, ownOn, startMakerRig, type EventLine, type MakerOnRig, type MakerRig } from './maker.js';
+import { CENT, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type MakerOnRig, type MakerRig } from './maker.js';
 
 /** Crossing 204: 196. Crossing 157: 275. */
 const CROSS_204 = 196;
@@ -116,16 +116,23 @@ describe('the balance and the approval', () => {
   it('the wallet holding exactly the netted need and the reserve: every quote posted; one unit less: the second line is not signed, and the balance hold is recorded', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null } });
     await setWallet(200_000n + RESERVE);
+    const beforeOpen = mr.courier.arrived.length;
     const maker = await openReleased(mr, { reserve: '0.05' });
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toHaveLength(2);
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.total)).toHaveLength(2);
     expect(held(maker, 'balance')).toEqual([]);
 
     const second = await mr.tiedGame({ odds: { moneyline: null } });
+    const secondAt = mark(maker);
     await maker.pass();
     const book = await mr.book(second.gameId);
     expect(book).toEqual([]);
     expect(held(maker, 'balance').at(-1)).toMatchObject({ need: '300000', reserve: '50000', balance: '250000' });
+    const onSecond = signedAndPosted(maker, secondAt, second.gameId);
+    expect(onSecond).toEqual({ signed: 0, posts: 0 });
+    const opened = signedAndPosted(maker, { lines: 0, arrived: beforeOpen }, game.gameId);
+    expect(opened.signed).toBeGreaterThan(0);
+    expect(opened.posts).toBeGreaterThan(0);
   });
 
   it("the coin taken under the need and the reserve while the quotes stand, as a night's fees would: the next game's line is not signed, the balance hold is recorded once and reported through the report command once, however many passes; the coin back: released, reported once, and the line quoted", async () => {
@@ -139,6 +146,7 @@ describe('the balance and the approval', () => {
 
     const second = await mr.tiedGame({ odds: { moneyline: null } });
     await setWallet(200_000n + RESERVE - NIGHT_FEES);
+    const short = mark(maker);
     await maker.pass();
     await mr.rig.mine(1);
     await maker.pass();
@@ -146,6 +154,7 @@ describe('the balance and the approval', () => {
     const heldLines = held(maker, 'balance');
     expect(await mr.book(second.gameId)).toEqual([]);
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toHaveLength(2);
+    const whileShort = signedAndPosted(maker, short, second.gameId);
 
     await mr.rig.write(mr.rig.accounts.stranger, coin().to, coin().abi, 'transfer', [mr.account, SECOND_NEED + NIGHT_FEES]);
     await maker.pass();
@@ -160,11 +169,16 @@ describe('the balance and the approval', () => {
     ]);
     expect(reported).toEqual([expect.objectContaining({ report: 'held', status: 0 }), expect.objectContaining({ report: 'released', status: 0 })]);
     expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.spread)).toHaveLength(2);
+    expect(whileShort).toEqual({ signed: 0, posts: 0 });
+    const released = signedAndPosted(maker, short, second.gameId);
+    expect(released.signed).toBeGreaterThan(0);
+    expect(released.posts).toBeGreaterThan(0);
   });
 
   it('one unit under the need: the first line is signed, the second is not, and the hold records the need, the reserve and the balance', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null } });
     await setWallet(200_000n + RESERVE - 1n);
+    const beforeOpen = mr.courier.arrived.length;
     const maker = await openReleased(mr, { reserve: '0.05' });
     const book = await mr.book(game.gameId);
     const lines = [...new Set(book.map((q) => q.scorer))];
@@ -172,6 +186,14 @@ describe('the balance and the approval', () => {
     expect(book).toHaveLength(2);
     expect(lines).toHaveLength(1);
     expect(held(maker, 'balance').at(-1)).toMatchObject({ need: '200000', reserve: '50000', balance: '249999' });
+    const opened: Mark = { lines: 0, arrived: beforeOpen };
+    const denied = [mr.rig.addresses.spread, mr.rig.addresses.total].filter((s) => !lines.some((l) => l.toLowerCase() === s.toLowerCase()));
+    expect(denied).toHaveLength(1);
+    const onDenied = signedAndPosted(maker, opened, game.gameId, { scorer: denied[0] });
+    expect(onDenied).toEqual({ signed: 0, posts: 0 });
+    const onSigned = signedAndPosted(maker, opened, game.gameId, { scorer: lines[0] });
+    expect(onSigned.signed).toBeGreaterThan(0);
+    expect(onSigned.posts).toBeGreaterThan(0);
   });
 
   it('the netted rule: a dime of Bucks filled at 204 (risk 100,000, profit 104,000, 100,000 held), the wallet at 0, reserve 0: the Celtics quote of 100,000 is still signed', async () => {
@@ -182,6 +204,7 @@ describe('the balance and the approval', () => {
     expect(await mr.position(game.gameId, spread, -35, 0)).toEqual({ risk: 100_000n, profit: 104_000n });
     await setWallet(0n);
     const before = mr.events(maker).length;
+    const arrivedBefore = mr.courier.arrived.length;
     const expiry = BigInt((await mr.book(game.gameId)).find((q) => q.positionType === 1)?.expiry ?? '0');
     await mr.rig.increaseTime(expiry - (await mr.rig.time()) - 1n);
     await maker.pass();
@@ -189,15 +212,24 @@ describe('the balance and the approval', () => {
     const signed = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned');
     expect(signed.map((e) => [(e.order as { positionType: number }).positionType, (e.order as { riskAmount: string }).riskAmount])).toEqual([[1, '100000']]);
     expect(ownOn(mr, await mr.book(game.gameId), spread)).toEqual([[-35, 1, 204]]);
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId, side: 0 })).toBe(0);
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId, side: 1 })).toBeGreaterThan(0);
   });
 
   it('the approval under the balance: the approval decides, every counted quote in full', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null } });
     await setApproval(150_000n);
+    const beforeOpen = mr.courier.arrived.length;
     const maker = await openReleased(mr);
     const book = await mr.book(game.gameId);
     expect(book).toHaveLength(1);
     expect(held(maker, 'allowance').at(-1)).toMatchObject({ allowance: '150000' });
+    const opened: Mark = { lines: 0, arrived: beforeOpen };
+    const onGame = signedAndPosted(maker, opened, game.gameId);
+    const onListed = signedAndPosted(maker, opened, game.gameId, { scorer: book[0]?.scorer, side: book[0]?.positionType === 0 ? 0 : 1 });
+    expect({ signed: onGame.signed - onListed.signed, posts: onGame.posts - onListed.posts }).toEqual({ signed: 0, posts: 0 });
+    expect(onListed.signed).toBeGreaterThan(0);
+    expect(onListed.posts).toBeGreaterThan(0);
   });
 
   it('the approval in full at 157/290: a dime of Bucks filled at 157 (risk 100,000, profit 57,000), approval 0: the Celtics quote at 290 is not signed; signed once the approval covers 100,000', async () => {
@@ -210,19 +242,24 @@ describe('the balance and the approval', () => {
     const expiry = BigInt((await mr.book(game.gameId)).find((q) => q.positionType === 1)?.expiry ?? '0');
     await mr.rig.increaseTime(expiry - (await mr.rig.time()) - 1n);
     const before = mr.events(maker).length;
+    const arrivedBefore = mr.courier.arrived.length;
     await maker.pass();
     await maker.pass();
     expect(mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
     expect(held(maker, 'allowance').at(-1)).toMatchObject({ allowance: '0' });
+    const postedWhileDenied = postsArrived(mr, arrivedBefore);
     await setApproval(100_000n);
     await maker.pass();
     const signed = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned');
     expect(signed.map((e) => [(e.order as { positionType: number }).positionType, (e.order as { oddsTick: number }).oddsTick, (e.order as { riskAmount: string }).riskAmount])).toEqual([[1, 290, '100000']]);
+    expect(postedWhileDenied).toBe(0);
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("another lane pays a creation fee from Flow A's key before the read: the next pass holds the game that no longer fits, at the balance after the fee", async () => {
     await mr.tiedGame({ odds: { moneyline: null } });
     await setWallet(200_000n + CREATION_FEE);
+    const beforeOpen = mr.courier.arrived.length;
     const maker = await openReleased(mr);
     expect(held(maker, 'balance')).toEqual([]);
     await mr.rig.write(mr.rig.accounts.maker, coin().to, coin().abi, 'approve', [mr.rig.addresses.games, CREATION_FEE]);
@@ -230,9 +267,14 @@ describe('the balance and the approval', () => {
     await mr.rig.write(mr.rig.accounts.maker, mr.rig.addresses.games, mr.rig.abis.OspexGames as Abi, 'createGame', ['nba', 'Fee Home', 'Fee Away', date, [{ seat: 3, id: 'never-served' }], CREATION_FEE]);
     expect(await balanceOf(mr.account)).toBe(200_000n);
     const second = await mr.tiedGame({ odds: { moneyline: null } });
+    const secondAt = mark(maker);
     await maker.pass();
     expect(await mr.book(second.gameId)).toEqual([]);
     expect(held(maker, 'balance').at(-1)).toMatchObject({ need: '300000', reserve: '0', balance: '200000' });
+    const onSecond = signedAndPosted(maker, secondAt, second.gameId);
+    expect(onSecond).toEqual({ signed: 0, posts: 0 });
+    expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned').length).toBeGreaterThan(0);
+    expect(postsArrived(mr, beforeOpen)).toBeGreaterThan(0);
   });
 
   it('every counted quote filled, through three named orders of Crosses, the worst for the balance first and one with pay-backs then positive pulls: every Cross confirmed, no skip of Flow A, the balance never under the reserve and at it once', async () => {
@@ -335,4 +377,30 @@ async function betEnd(hash: string): Promise<Record<string, unknown>> {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`the bet ${hash} did not end`);
+}
+
+/** Where a maker's record and the courier's arrivals stand: a phase's signatures and posts are counted from a mark. */
+interface Mark {
+  lines: number;
+  arrived: number;
+}
+
+function mark(maker: MakerOnRig): Mark {
+  return { lines: mr.events(maker).length, arrived: mr.courier.arrived.length };
+}
+
+/** One market of a game by its scorer, or one side of it; every market when no scorer is given. */
+interface Where {
+  scorer?: string | undefined;
+  side?: 0 | 1 | undefined;
+}
+
+/** Flow A's signatures, and its posts as they arrived at the courier, on a game or on one market or side of it, since a mark. */
+function signedAndPosted(maker: MakerOnRig, from: Mark, gameId: bigint, where: Where = {}): { signed: number; posts: number } {
+  const on = (order: unknown): boolean => {
+    const o = (order ?? {}) as { gameId?: unknown; scorer?: unknown; positionType?: unknown };
+    return String(o.gameId) === gameId.toString() && (where.scorer === undefined || String(o.scorer).toLowerCase() === where.scorer.toLowerCase()) && (where.side === undefined || Number(o.positionType) === where.side);
+  };
+  const signed = mr.events(maker).slice(from.lines).filter((e) => e.kind === 'quoteSigned' && on(e.order)).length;
+  return { signed, posts: postsArrived(mr, from.arrived, { gameId, ...where }) };
 }

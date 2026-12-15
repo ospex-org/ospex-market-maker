@@ -7,7 +7,7 @@
 import { getAddress, type Address } from 'viem';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 let mr: MakerRig;
 let maker: MakerOnRig;
@@ -82,6 +82,12 @@ describe('the price on the book', () => {
         [a.total.toLowerCase(), 1, -108],
       ]),
     );
+    const each = [a.spread, a.moneyline, a.total].map((s) => signedAndPosted(games.golden as GameFixture, s));
+    expect(each.map((n) => [n.signed > 0, n.posts > 0])).toEqual([
+      [true, true],
+      [true, true],
+      [true, true],
+    ]);
   });
 
   it('−500/+380: 126 and 543, "4.84" and "1.22"; a pick’em spread: line 0 on the spread contract; no total served, no total quoted', async () => {
@@ -96,6 +102,10 @@ describe('the price on the book', () => {
     );
     const american = signed(games.d as GameFixture).filter((e) => (e.order as { scorer: string }).scorer.toLowerCase() === a.moneyline.toLowerCase()).map((e) => e.bettorAmerican);
     expect(american.sort()).toEqual([-443, 384].sort());
+    expect(signedAndPosted(games.d as GameFixture, a.total)).toEqual({ signed: 0, posts: 0 });
+    const quoted = signedAndPosted(games.d as GameFixture, a.moneyline);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('−1800/+1000: 110 and 1442, "11.00" and "1.07"', async () => {
@@ -108,6 +118,14 @@ describe('the price on the book', () => {
     );
     const american = signed(games.d2 as GameFixture).map((e) => e.bettorAmerican);
     expect(american.sort()).toEqual([-1342, 1000].sort());
+    const d2 = games.d2 as GameFixture;
+    expect([signedAndPosted(d2, a.spread), signedAndPosted(d2, a.total)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(d2, a.moneyline);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('a moneyline whose chances add to 1 (+100/+100): not quoted, recorded once as served; the same game’s spread is quoted', async () => {
@@ -118,6 +136,14 @@ describe('the price on the book', () => {
       ['moneyline', 'NOT_A_BOOK', { homeOddsAmerican: 100, awayOddsAmerican: 100 }],
       ['total', 'NUMBERS_MISSING', {}],
     ]);
+    const g = games.noBook as GameFixture;
+    expect([signedAndPosted(g, a.moneyline), signedAndPosted(g, a.total)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(g, a.spread);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('a price between −100 and +100, and one not a whole number: neither market quoted, each recorded once as served; the total is quoted', async () => {
@@ -128,6 +154,14 @@ describe('the price on the book', () => {
       ['moneyline', 'NOT_AN_AMERICAN_PRICE', { homeOddsAmerican: -50, awayOddsAmerican: 120 }],
       ['spread', 'NOT_AN_AMERICAN_PRICE', { homeLine: -3.5, homeOddsAmerican: -110.5, awayOddsAmerican: -110 }],
     ]);
+    const g = games.notAmerican as GameFixture;
+    expect([signedAndPosted(g, a.moneyline), signedAndPosted(g, a.spread)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(g, a.total);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('a total line below zero: no total quoted, recorded once; the moneyline is quoted', async () => {
@@ -137,6 +171,14 @@ describe('the price on the book', () => {
       ['spread', 'NUMBERS_MISSING'],
       ['total', 'TOTAL_BELOW_ZERO'],
     ]);
+    const g = games.belowZero as GameFixture;
+    expect([signedAndPosted(g, a.spread), signedAndPosted(g, a.total)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(g, a.moneyline);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('a final tick past 10,100 is never clamped: −5000/+4000 quotes the home side at 103 alone, and records the other side once', async () => {
@@ -148,6 +190,15 @@ describe('the price on the book', () => {
       ['spread', null, 'NUMBERS_MISSING', null],
       ['total', null, 'NUMBERS_MISSING', null],
     ]);
+    const g = games.outOfRange as GameFixture;
+    expect([signedAndPosted(g, a.moneyline, 1), signedAndPosted(g, a.spread), signedAndPosted(g, a.total)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(g, a.moneyline, 0);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it('a side whose fair chance leaves no positive denominator: −10000/+5000 quotes the home side at 102 alone, and records the other side once', async () => {
@@ -159,5 +210,29 @@ describe('the price on the book', () => {
       ['spread', null, 'NUMBERS_MISSING'],
       ['total', null, 'NUMBERS_MISSING'],
     ]);
+    const g = games.noDenominator as GameFixture;
+    expect([signedAndPosted(g, a.moneyline, 1), signedAndPosted(g, a.spread), signedAndPosted(g, a.total)]).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    const quoted = signedAndPosted(g, a.moneyline, 0);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 });
+
+/**
+ * Flow A's signatures, and its posts as they arrived at the courier, on one market of a game or on one side of it, since
+ * the rig began: the journal of arrivals starts with the rig, before the maker's first pass.
+ */
+function signedAndPosted(g: GameFixture, scorer: Address, side?: 0 | 1): { signed: number; posts: number } {
+  const on = (order: unknown): boolean => {
+    const o = (order ?? {}) as { gameId?: unknown; scorer?: unknown; positionType?: unknown };
+    return String(o.gameId) === g.gameId.toString() && String(o.scorer).toLowerCase() === scorer.toLowerCase() && (side === undefined || Number(o.positionType) === side);
+  };
+  return {
+    signed: signed(g).filter((e) => on(e.order)).length,
+    posts: postsArrived(mr, 0, { gameId: g.gameId, scorer, side }),
+  };
+}

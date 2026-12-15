@@ -17,7 +17,7 @@ import { OWN_GRANT } from '../../src/loop/limits.js';
 import { loadState, type StoredReservation } from '../../src/state/v3/index.js';
 import { receiptOnceMined, type RawReceipt } from './chain.js';
 import type { RigAccount } from './courier.js';
-import { CENT, MOVED, ORDERS_PATH, intercepting, openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
+import { CENT, MOVED, ORDERS_PATH, intercepting, openReleased, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
 
 /** A bettor's tick crossing each of the golden quotes' ticks: 204, 157, 290, 199 and 208. */
 const CROSSING: Record<number, number> = { 204: 196, 157: 275, 290: 152, 199: 200, 208: 192 };
@@ -129,6 +129,7 @@ describe('a restart never leaves an old quote fillable for long', () => {
     mr.feed.rows.delete(untied.key);
     for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     maker = await mr.restart(maker);
     await maker.pass();
     const stops = stopRequestsSince(from);
@@ -153,6 +154,7 @@ describe('a restart never leaves an old quote fillable for long', () => {
     await mr.rig.mine(1);
     await maker.pass();
     expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedFrom);
     mr.finalLag(0n);
     await maker.pass();
     await maker.pass();
@@ -163,6 +165,8 @@ describe('a restart never leaves an old quote fillable for long', () => {
     const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned');
     expect(signed.length).toBeGreaterThan(0);
     for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom)).toBeGreaterThan(0);
   });
 });
 
@@ -187,8 +191,10 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
       expect((r as { reason: string }).reason).toMatch(/NothingFilled/);
     }
     const at = mr.events(maker).length;
+    const arrivedAt = mr.courier.arrived.length;
     await maker.pass();
     expect(since(at).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    const postedBeforeFinal = postsArrived(mr, arrivedAt);
     mr.finalLag(0n);
     await maker.pass();
     await maker.pass();
@@ -198,6 +204,8 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     for (const e of fresh) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
     const r = await mr.takeFinal({ gameId: game.gameId, scorer: mr.rig.addresses.spread, lineTicks: -35, positionType: 1, oddsTick: 196, risk: CENT });
     expect(r.state).toBe('confirmed');
+    expect(postedBeforeFinal).toBe(0);
+    expect(postsArrived(mr, arrivedAt, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('a restart on a frozen header: no hash the old maker signed is posted again; the replacement waits for a new second, then goes up at once', async () => {
@@ -210,6 +218,7 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     mr.holdNodeAt(frozen);
     onTestFailed(() => mr.holdNodeAt(null));
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const before = mr.events(maker).length;
     maker = await mr.restart(maker);
     await maker.pass();
@@ -217,6 +226,7 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     const posted = mr.courier.seen.flatMap((s, i) => (i >= from && s.method === 'POST' && s.path === '/v1/orders' ? [mr.courier.bodies[i] as { order: { gameId: string } }] : []));
     expect(posted.filter((b) => b.order.gameId === game.gameId.toString())).toEqual([]);
     expect((await mr.book(game.gameId)).filter(mine)).toEqual([]);
+    const whileFrozen = { signed: signedSince(before, game.gameId).length, posts: postsArrived(mr, arrivedFrom, { gameId: game.gameId }) };
     mr.holdNodeAt(null);
     await mr.rig.increaseTime(1n);
     await mr.rig.mine(1);
@@ -227,6 +237,8 @@ describe('a cancel, a frozen header and the life’s modes, on a rig of their ow
     const signedHere = mr.events(maker).slice(before).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
     expect(signedHere.length).toBeGreaterThan(0);
     for (const e of signedHere) expect(old.has(String(e.orderHash).toLowerCase())).toBe(false);
+    expect(whileFrozen).toEqual({ signed: 0, posts: 0 });
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("the life's mode: at the start, a quote signed two hours before its start and stopped at the courier still fills an hour later; at ten minutes, the same quote is skipped once its ten minutes end", async () => {
@@ -295,22 +307,26 @@ describe('a post delayed past a lost disk, on a rig of its own', () => {
     expect(late).toHaveLength(2);
     expect(await ownQuotes([game])).toEqual([]);
     for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+    const arrivedLost = mr.courier.arrived.length;
     maker = await mr.restart(maker, { life: 'ten-minutes' });
     await maker.pass();
     await maker.pass();
     expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
     expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     const admitted: string[] = [];
     for (const body of late) {
       const res = await fetch(`${mr.courier.url}/v1/orders`, { method: 'POST', headers: LATE_HEADERS, body: JSON.stringify(body) });
       expect(res.status).toBe(201);
       admitted.push(String(((await res.json()) as { orderHash?: unknown }).orderHash).toLowerCase());
     }
+    const arrivedAfterReplay = mr.courier.arrived.length;
     await maker.pass();
     const listed = await ownQuotes([game]);
     console.log(`# after q1 arrived: ${JSON.stringify(listed.map((q) => [q.positionType, q.oddsTick, q.remaining]))}`);
     expect(listed.map((q) => q.orderHash.toLowerCase()).sort()).toEqual([...admitted].sort());
     expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
+    const postedAfterReplay = postsArrived(mr, arrivedAfterReplay);
     const q1 = listed.find((q) => q.positionType === 0) as QuoteOnBook;
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     expect((await mr.position(game.gameId, mr.rig.addresses.spread, SPREAD_LINE, 0)).risk).toBe(A_CENT_AT_204);
@@ -328,17 +344,30 @@ describe('a post delayed past a lost disk, on a rig of its own', () => {
     const signed = mr.events(maker).filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString());
     expect(signed.length).toBeGreaterThan(0);
     for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
+    expect([postedWhileHeld, postedAfterReplay]).toEqual([0, 0]);
+    expect(postsArrived(mr, arrivedAfterReplay, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 });
 
-/** Deletes the records and restarts in `life`: held with nothing signed; the hand step, final, ends it once; the game's quotes signed at the new version are returned. */
-async function releasedIn(life: 'ten-minutes' | 'five-minutes' | 'start', game: GameFixture): Promise<EventLine[]> {
+/** The posts of quotes that arrived at the courier while a restart was held, on every game, and those of one game's quotes from the restart on. */
+interface HeldPosts {
+  whileHeld: number;
+  onGame: number;
+}
+
+/**
+ * Deletes the records and restarts in `life`: held with nothing signed; the hand step, final, ends it once; the game's
+ * quotes signed at the new version are returned, with the posts that arrived while held and the game's posts.
+ */
+async function releasedIn(life: 'ten-minutes' | 'five-minutes' | 'start', game: GameFixture): Promise<{ signed: EventLine[]; posts: HeldPosts }> {
   for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+  const arrivedLost = mr.courier.arrived.length;
   maker = await mr.restart(maker, { life });
   await maker.pass();
   await maker.pass();
   expect(mr.events(maker).filter((e) => e.kind === 'quoteSigned')).toEqual([]);
   expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
+  const postedWhileHeld = postsArrived(mr, arrivedLost);
   expect(await mr.handStep(maker)).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
   await mr.rig.mine(1);
   await maker.pass();
@@ -349,7 +378,7 @@ async function releasedIn(life: 'ten-minutes' | 'five-minutes' | 'start', game: 
   console.log(`# ${life}: ${JSON.stringify(signed.map((e) => [(e.order as { expiry: string }).expiry, (e.H as { time: string }).time]))}; the written start ${game.start}`);
   expect(signed).toHaveLength(QUOTES_PER_SPREAD_GAME);
   for (const e of signed) expect(splitNonce(BigInt((e.order as { nonce: string }).nonce)).version).toBe(version);
-  return signed;
+  return { signed, posts: { whileHeld: postedWhileHeld, onGame: postsArrived(mr, arrivedLost, { gameId: game.gameId }) } };
 }
 
 describe("the hold's release in the five-minute and start-only modes, and with the box's clock an hour ahead, on a rig of its own", () => {
@@ -361,14 +390,20 @@ describe("the hold's release in the five-minute and start-only modes, and with t
 
   it('five minutes: the hand step, final, ends the hold, and the quotes go up at the new version, each expiring five minutes after its header', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
-    for (const e of await releasedIn('five-minutes', game)) {
+    const { signed, posts } = await releasedIn('five-minutes', game);
+    for (const e of signed) {
       expect(BigInt((e.order as { expiry: string }).expiry)).toBe(BigInt((e.H as { time: string }).time) + FIVE_MINUTES_SECONDS);
     }
+    expect(posts.whileHeld).toBe(0);
+    expect(posts.onGame).toBeGreaterThan(0);
   });
 
   it('the start only: the hand step, final, ends the hold, and the quotes go up at the new version, each expiring at the written start', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
-    for (const e of await releasedIn('start', game)) expect(BigInt((e.order as { expiry: string }).expiry)).toBe(game.start);
+    const { signed, posts } = await releasedIn('start', game);
+    for (const e of signed) expect(BigInt((e.order as { expiry: string }).expiry)).toBe(game.start);
+    expect(posts.whileHeld).toBe(0);
+    expect(posts.onGame).toBeGreaterThan(0);
   });
 
   it("the box's clock an hour ahead of the chain, ten minutes: the hand step, final, ends the hold, and the quotes go up at the new version, each signed an hour or more past its header's time and expiring ten minutes after it", async () => {
@@ -376,8 +411,10 @@ describe("the hold's release in the five-minute and start-only modes, and with t
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     const setFrom = await mr.rig.time();
     vi.setSystemTime(Number((setFrom + CASE_BLOCKS_SECONDS + HOUR) * 1000n));
+    let counted: HeldPosts | null = null;
     try {
-      const signed = await releasedIn('ten-minutes', game);
+      const { signed, posts } = await releasedIn('ten-minutes', game);
+      counted = posts;
       console.log(`# the clock an hour ahead: ${JSON.stringify(signed.map((e) => [e.at, (e.H as { time: string }).time]))}`);
       console.log(`# the clock's margin over the hour: ${JSON.stringify(signed.map((e) => (BigInt(Math.floor(Date.parse(e.at) / 1000)) - BigInt((e.H as { time: string }).time) - HOUR).toString()))} s; the header past the head the clock was set from: ${JSON.stringify(signed.map((e) => (BigInt((e.H as { time: string }).time) - setFrom).toString()))} s`);
       for (const e of signed) {
@@ -388,6 +425,8 @@ describe("the hold's release in the five-minute and start-only modes, and with t
     } finally {
       vi.useRealTimers();
     }
+    expect(counted?.whileHeld).toBe(0);
+    expect(counted?.onGame).toBeGreaterThan(0);
   });
 });
 
@@ -471,6 +510,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
 
   it("a changed life, start-only to the default: the chain passes the restart's own ten minutes; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
     const q1 = await lostQ1();
+    const arrivedLost = mr.courier.arrived.length;
     await lose('ten-minutes');
     await maker.pass();
     const start = await mr.rig.time();
@@ -479,13 +519,17 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     await pastLife(start, TEN_MINUTES_SECONDS);
     console.log(`# start to the default, past ten minutes: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     await endedByHand(q1);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 
   it("a changed life, ten minutes to five: the chain passes the restart's own five minutes while q1's ten are live; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
     const q1 = await lostQ1();
     expect(BigInt(q1.expiry) - (await mr.rig.time())).toBeGreaterThan(FIVE_MINUTES_SECONDS + 2n);
+    const arrivedLost = mr.courier.arrived.length;
     await lose('five-minutes');
     await maker.pass();
     const start = await mr.rig.time();
@@ -494,8 +538,11 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     await pastLife(start, FIVE_MINUTES_SECONDS);
     console.log(`# ten to five, past five minutes: ${mr.events(maker).map((e) => e.kind).join(', ')}; q1 expires ${q1.expiry}, the chain at ${await mr.rig.time()}`);
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     await endedByHand(q1);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 
   it("a lost node ahead: q1 signed from a header the restart's node has not reached; the chain passes the restart's own start plus ten minutes while q1 is live; still held, nothing signed, and q1 still fills; the hand step, final, ends it", async () => {
@@ -509,6 +556,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     const q1 = await lostQ1();
     mr.holdNodeAt(behind);
     onTestFailed(() => mr.holdNodeAt(null));
+    const arrivedLost = mr.courier.arrived.length;
     await lose('ten-minutes');
     await maker.pass();
     await maker.pass();
@@ -520,8 +568,11 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     expect(BigInt(q1.expiry)).toBeGreaterThan((await mr.rig.time()) + 1n);
     expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     await endedByHand(q1);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 
   it("a stale version with a slow clock: q1 signed at v1 after a cancel C; the restart's first reads from a node before C, the test process's clock an hour behind C's block; then C shown final at a coherent cut: still held, since C is not the hold's operation; q1 still fills; the hand step, final, ends it", async () => {
@@ -541,6 +592,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     onTestFailed(() => mr.holdNodeAt(null));
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     vi.setSystemTime(Number((cTime - HOUR) * 1000n));
+    const arrivedLost = mr.courier.arrived.length;
     try {
       await lose('ten-minutes');
       await maker.pass();
@@ -557,13 +609,17 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     } finally {
       vi.useRealTimers();
     }
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     expect(await versionNow()).toBe(v1);
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     await endedByHand(q1);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 
   it("F above a pre-cancel H: the hand step's cancel mined in block K; a pass reads H at K − 1 and F at K: still held, with q1 already skipped as cancelled; the first pass whose H holds the receipt releases", async () => {
     const q1 = await lostQ1();
+    const arrivedLost = mr.courier.arrived.length;
     await lose('ten-minutes');
     await maker.pass();
     await maker.pass();
@@ -580,6 +636,7 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     await maker.pass();
     console.log(`# H at K − 1, F at K: ${mr.events(maker).map((e) => e.kind).join(', ')}`);
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     const skipped = await probe(q1, (await mr.rig.time()) + 1n);
     expect(skipped.filled).toBe(false);
     expect((skipped as { reason: string }).reason).toMatch(/NothingFilled/);
@@ -593,6 +650,8 @@ describe("the hold's negative phases, on a rig of its own: no life and no node b
     const releasedAt = lines.findIndex((e) => e.kind === 'holdOperationEnded');
     expect(releasedAt).toBeGreaterThan(-1);
     expect(lines.findIndex((e) => e.kind === 'quoteSigned')).toBeGreaterThan(releasedAt);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 });
 
@@ -666,6 +725,7 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
 
   it("an orphaned receipt: the hand step's cancel mined in a block the chain drops before it is final; that receipt served from the dropped branch, which does not hold F: still held; not included again: still held, and the hand step refuses a second operation; the same transaction included again on the surviving branch, final there, ends the hold", async () => {
     const q1 = await lostQ1();
+    const arrivedLost = mr.courier.arrived.length;
     await lose('ten-minutes');
     await maker.pass();
     await maker.pass();
@@ -697,6 +757,7 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     await maker.pass();
     console.log(`# not included again: ${JSON.stringify(mr.events(maker).filter((e) => e.kind === 'holdOperationRead').slice(-1))}`);
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
     await mr.rig.rpc('eth_sendRawTransaction', [raw]);
     expect(await blockOf(step.txHash)).toBeGreaterThan(BigInt(receipt.blockNumber));
@@ -704,6 +765,8 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     await maker.pass();
     await maker.pass();
     await releasedOnce(q1);
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedLost)).toBeGreaterThan(0);
   });
 
   it("the same parent, E and E′: a cancel in E sets w while E stays above F, and the lost instance signs nothing at w; E dropped and the records lost; the restart's hand step lands in E′, another child of the same parent, sets w again and ends the hold; the first signature at w follows the release, and a Cross fills only the new quote", async () => {
@@ -719,17 +782,26 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     const w = await versionNow();
     expect(w).toBeGreaterThan(v);
     const e = (await mr.rig.rpc('eth_getBlockByNumber', [toHex(parent + 1n), false])) as { hash: string; timestamp: Hex };
+    const arrivedE = mr.courier.arrived.length;
+    const postsAtW = (from: number): number =>
+      mr.courier.arrived.slice(from).filter((a) => {
+        const nonce = (a.body as { order?: OrderSeen } | null)?.order?.nonce;
+        return a.method === 'POST' && a.path === ORDERS_PATH && nonce !== undefined && splitNonce(BigInt(nonce)).version === w;
+      }).length;
     await maker.pass();
     await maker.pass();
     const lostAtW = mr.events(maker).filter((x) => x.kind === 'quoteSigned' && versionOfSigned(x) === w);
     console.log(`# the lost instance with E above F: ${lostAtW.length} signatures at w`);
     expect(lostAtW).toEqual([]);
+    const postedAtW = postsAtW(arrivedE);
     await mr.rig.rpc('evm_revert', [snap]);
     await mr.rig.rpc('evm_setNextBlockTimestamp', [toHex(BigInt(e.timestamp) + OTHER_BLOCK_SECONDS)]);
+    const arrivedLost = mr.courier.arrived.length;
     await lose('ten-minutes');
     await maker.pass();
     await maker.pass();
     expect(released()).toEqual([]);
+    const postedWhileHeld = postsArrived(mr, arrivedLost);
     const step = await mr.handStep(maker);
     expect(step).toMatchObject({ kind: 'sent', broadcast: 'accepted' });
     if (step.kind !== 'sent') return;
@@ -748,6 +820,8 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     if (fresh === undefined) throw new Error('no new quote at w on the first side');
     expect(fresh.orderHash).not.toBe(q1.orderHash);
     expect(await probe(fresh, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    expect([postedAtW, postedWhileHeld]).toEqual([0, 0]);
+    expect(postsAtW(arrivedLost)).toBeGreaterThan(0);
   });
 
   it("a hash that is not the hold's: the hand step's operation recorded and its broadcast withheld; the node then answers for its hash with C, a historical final cancelAll of Flow A at the version now final with q1 live at it, with another hold's operation, with another account's cancelAll, and with one from another chain: each refused, still held, its operation unchanged, nothing signed, and no second send; q1 still fills; the withheld transaction sent at last, final, ends the hold", async () => {
@@ -798,14 +872,18 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
       ['another account', otherAccount],
       ['another chain', foreign],
     ];
+    const arrivedHeld = mr.courier.arrived.length;
+    const postedPerAnswer: Array<[string, number]> = [];
     for (const [name, candidate] of candidates) {
       const sends = rawSends();
       const undo = servedFrom(candidate, step.txHash);
+      const arrivedHere = mr.courier.arrived.length;
       await maker.pass();
       await maker.pass();
       undo();
       console.log(`# ${name}: ${JSON.stringify(mr.events(maker).filter((e) => e.kind === 'holdOperationRead').at(-1))}`);
       expect(released()).toEqual([]);
+      postedPerAnswer.push([name, postsArrived(mr, arrivedHere)]);
       expect(readOperation(maker.stateDir, step.holdId)).toEqual(recorded);
       expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
       expect(rawSends()).toBe(sends);
@@ -816,6 +894,8 @@ describe('the hold across a reorganised chain, on a rig of its own', () => {
     await maker.pass();
     await maker.pass();
     await releasedOnce(q1);
+    expect(postedPerAnswer).toEqual(candidates.map(([name]) => [name, 0]));
+    expect(postsArrived(mr, arrivedHeld)).toBeGreaterThan(0);
   });
 });
 
@@ -909,7 +989,9 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     const q1 = await heldWithReports();
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
     const op = await asOperation(mr.rig.accounts.maker, cancelAllInput(mr.account), GAS_ENOUGH);
+    const arrivedHeld = mr.courier.arrived.length;
     const reading = await heldTwoPasses(op.holdId, op.recorded);
+    const postedHeld = postsArrived(mr, arrivedHeld);
     console.log(`# pending: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'notResolved', reason: `${op.txHash} is pending` });
     await noSecondSend();
@@ -919,6 +1001,8 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     await maker.pass();
     await maker.pass();
     await releasedOnce(q1);
+    expect(postedHeld).toBe(0);
+    expect(postsArrived(mr, arrivedHeld)).toBeGreaterThan(0);
   });
 
   it("reverted: the hold's operation a cancelAll of Flow A's mined and reverted, final: still held, nothing signed, reported with \"run the step again\", and q1 still fills; the hand step run again makes operation 2, which, final, ends the hold", async () => {
@@ -927,7 +1011,9 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     await miningAgain();
     expect(await statusOf(op.txHash)).toBe('0x0');
     const block = await blockOf(op.txHash);
+    const arrivedHeld = mr.courier.arrived.length;
     const reading = await heldTwoPasses(op.holdId, op.recorded);
+    const postedHeld = postsArrived(mr, arrivedHeld);
     console.log(`# reverted: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'runAgain', reason: `${op.txHash} reverted in final block ${block}` });
     expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${op.txHash} reverted in final block ${block}; run the step again`]]);
@@ -937,6 +1023,8 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     await maker.pass();
     await maker.pass();
     await releasedOnce(q1);
+    expect(postedHeld).toBe(0);
+    expect(postsArrived(mr, arrivedHeld)).toBeGreaterThan(0);
   });
 
   it("another account: the hold's operation the stranger's own cancelAll, final: still held, nothing signed, reported as reconciliation required, the operation kept, q1 still fills, and the hand step run again sends nothing", async () => {
@@ -946,12 +1034,15 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     await miningAgain();
     expect(await statusOf(op.txHash)).toBe('0x1');
     const why = `the transaction is sent from ${getAddress(stranger.address)}, not the account ${getAddress(mr.account)}`;
+    const arrivedHeld = mr.courier.arrived.length;
     const reading = await heldTwoPasses(op.holdId, op.recorded);
+    const postedHeld = postsArrived(mr, arrivedHeld);
     console.log(`# another account: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'reconcile', reason: why });
     expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${why}; reconciliation required`]]);
     await noSecondSend();
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    expect(postedHeld).toBe(0);
   });
 
   it("another call: the hold's operation raiseFloor from Flow A's key, on a line q1 is not on, final: still held, nothing signed, reported as reconciliation required, the operation kept, q1 still fills, and the hand step run again sends nothing", async () => {
@@ -966,12 +1057,15 @@ describe('a receipt that does not prove it, on a rig of its own', () => {
     await miningAgain();
     expect(await statusOf(op.txHash)).toBe('0x1');
     const why = `the transaction's call is not cancelAll(${getAddress(mr.account)})`;
+    const arrivedHeld = mr.courier.arrived.length;
     const reading = await heldTwoPasses(op.holdId, op.recorded);
+    const postedHeld = postsArrived(mr, arrivedHeld);
     console.log(`# another call: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'reconcile', reason: why });
     expect(operationReports(op.holdId)).toEqual([['held', `hold ${op.holdId}: ${why}; reconciliation required`]]);
     await noSecondSend();
     expect(await probe(q1, (await mr.rig.time()) + 1n)).toMatchObject({ filled: true });
+    expect(postedHeld).toBe(0);
   });
 });
 
@@ -1016,6 +1110,7 @@ describe('a hand-off kept across a kill, on a rig of its own', () => {
     const below = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     mr.stack.proxy.setFinal(below);
     mr.finalAt(below);
+    let postedOnB: number | null = null;
     try {
       const bet = await mr.takeUntil({ gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE, positionType: 0, oddsTick: CROSSING[FLOOR_TICK] ?? 0, risk: CENT }, 'pending');
       expect(bet.state).toBe('pending');
@@ -1032,6 +1127,7 @@ describe('a hand-off kept across a kill, on a rig of its own', () => {
       maker = await mr.restart(maker);
       expect(storedOf(b.orderHash)).toMatchObject({ state: 'handedOff', handOffTx: txHash, handOffFinal: false });
       const restarted = mr.events(maker).length;
+      const arrivedRestarted = mr.courier.arrived.length;
       for (let i = 0; i < 2; i++) {
         await mr.rig.mine(1);
         await maker.pass();
@@ -1041,6 +1137,7 @@ describe('a hand-off kept across a kill, on a rig of its own', () => {
       expect(signedOnSide(restarted, game.gameId, 1)).toEqual([]);
       expect(signedOnSide(restarted, game.gameId, 0)).toEqual([[SPREAD_LINE, size]]);
       expect(storedOf(b.orderHash)).toMatchObject({ state: 'handedOff', handOffTx: txHash, handOffFinal: false });
+      postedOnB = postsArrived(mr, arrivedRestarted, { gameId: game.gameId, side: 1 });
     } finally {
       mr.stack.proxy.setFinal(null);
       mr.stack.proxy.finalFollows(0n);
@@ -1048,10 +1145,13 @@ describe('a hand-off kept across a kill, on a rig of its own', () => {
     }
     await mr.rig.mine(1);
     const shown = mr.events(maker).length;
+    const arrivedShown = mr.courier.arrived.length;
     await maker.pass();
     console.log(`# the pass that shows the Cross final: B signed ${JSON.stringify(signedOnSide(shown, game.gameId, 1).map(String))}`);
     expect(storedOf(b.orderHash)).toBeUndefined();
     expect(signedOnSide(shown, game.gameId, 1)).toEqual([[SPREAD_LINE, size - A_CENT_AT_204]]);
+    expect(postedOnB).toBe(0);
+    expect(postsArrived(mr, arrivedShown, { gameId: game.gameId, side: 1 })).toBeGreaterThan(0);
   });
 });
 
@@ -1198,8 +1298,10 @@ describe('each guard seen alone, on a rig of its own', () => {
     expect(w).toBeGreaterThan(v);
     const at = mr.events(maker).length;
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     await maker.pass();
     await maker.pass();
+    const postedWhileHeld = postsArrived(mr, arrivedFrom, { gameId: game.gameId });
     console.log(`# w above F: ${JSON.stringify(since(at).filter((e) => e.kind === 'held'))}`);
     expect(signedSince(at, game.gameId)).toEqual([]);
     expect(postedSince(from, game.gameId)).toEqual([]);
@@ -1220,6 +1322,8 @@ describe('each guard seen alone, on a rig of its own', () => {
       expect(splitNonce(BigInt(p.order.nonce)).version).toBe(w);
       expect(BigInt(p.order.riskAmount)).toBe(maker.deps.settings.size);
     }
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("raiseFloor on a fresh spread line above H's time: that line held for its floor, nothing signed or posted on it while the moneyline is signed and admitted; a second under the floor, still nothing; at the floor, both sides signed numbered at the floor and admitted", async () => {
@@ -1230,7 +1334,9 @@ describe('each guard seen alone, on a rig of its own', () => {
     const onSpread = (o: OrderSeen): boolean => onLine(o, spread, SPREAD_LINE);
     const at = mr.events(maker).length;
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     await maker.pass();
+    const postedUnderFloor = postsArrived(mr, arrivedFrom, { gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE });
     console.log(`# under the floor: ${JSON.stringify(since(at).filter((e) => e.kind === 'held'))}`);
     expect(signedSince(at, game.gameId).filter(onSpread)).toEqual([]);
     expect(postedSince(from, game.gameId).filter((p) => onSpread(p.order))).toEqual([]);
@@ -1242,8 +1348,10 @@ describe('each guard seen alone, on a rig of its own', () => {
     await mr.rig.setNextBlockTime(T - 1n);
     await mr.rig.mine(1);
     expect(await mr.rig.time()).toBe(T - 1n);
+    const arrivedBelowFloor = mr.courier.arrived.length;
     await maker.pass();
     expect(signedSince(at, game.gameId).filter(onSpread)).toEqual([]);
+    const postedBelowFloor = postsArrived(mr, arrivedBelowFloor, { gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE });
     await mr.rig.setNextBlockTime(T);
     await mr.rig.mine(1);
     expect(await mr.rig.time()).toBe(T);
@@ -1254,6 +1362,9 @@ describe('each guard seen alone, on a rig of its own', () => {
     for (const o of signed) expect(splitNonce(BigInt(o.nonce)).orderNumber).toBe(T);
     const posted = postedSince(atFloor, game.gameId).filter((p) => onSpread(p.order));
     expect(posted.map((p) => [Number(p.order.positionType), p.status]).sort()).toEqual(BOTH_SIDES.map((side) => [side, ADMITTED]));
+    expect(postedBelowFloor).toBe(0);
+    expect(postsArrived(mr, arrivedBelowFloor, { gameId: game.gameId, scorer: spread, lineTicks: SPREAD_LINE })).toBeGreaterThan(0);
+    expect(postedUnderFloor).toBe(0);
   });
 
   it("a receipt not final with every version equal, a fixture at the read's boundary: the hand step's cancel succeeded and is final, and its block is given to the judge as above the final tip: still held, the hold and the operation as saved, nothing signed or posted; the same cut read as it is ends the hold once, saved before any signature", async () => {
@@ -1268,6 +1379,7 @@ describe('each guard seen alone, on a rig of its own', () => {
     const head = await mr.rig.rpc('eth_blockNumber', []);
     const recorded = readOperation(maker.stateDir, step.holdId);
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const undo = factsSeam({ finality: NOT_FINAL });
     let reading: EventLine | undefined;
     try {
@@ -1275,12 +1387,15 @@ describe('each guard seen alone, on a rig of its own', () => {
     } finally {
       undo();
     }
+    const postedHeld = postsArrived(mr, arrivedFrom);
     console.log(`# the block given as above the final tip: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'notResolved', reason: `the receipt's block ${k} is above the final tip` });
     expect(savedHold()).toEqual(heldWith(step.holdId, reading));
     expect(postedSince(from)).toEqual([]);
     expect(await mr.rig.rpc('eth_blockNumber', [])).toBe(head);
     await releasedSaved(q1);
+    expect(postedHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom)).toBeGreaterThan(0);
   });
 
   it("a transaction that is not the hold's own, a fixture at the read's boundary: operation B recorded and its broadcast withheld, and C a final cancelAll from Flow A's key at the version now final; B's facts given C's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B sent and final ends the hold once, saved before any signature", async () => {
@@ -1299,6 +1414,7 @@ describe('each guard seen alone, on a rig of its own', () => {
     expect(withheld).toHaveLength(1);
     const recorded = readOperation(maker.stateDir, step.holdId);
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const undo = factsSeam({ txHash: step.txHash }, c);
     let reading: EventLine | undefined;
     try {
@@ -1306,6 +1422,7 @@ describe('each guard seen alone, on a rig of its own', () => {
     } finally {
       undo();
     }
+    const postedHeld = postsArrived(mr, arrivedFrom);
     console.log(`# B's facts with C's transaction: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'reconcile', reason: `the transaction read is ${c}, not the operation's ${step.txHash}` });
     expect(savedHold()).toEqual(heldWith(step.holdId, reading));
@@ -1314,6 +1431,8 @@ describe('each guard seen alone, on a rig of its own', () => {
     await mr.rig.rpc('eth_sendRawTransaction', [withheld[0]]);
     await mr.rig.mine(1);
     await releasedSaved(q1);
+    expect(postedHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom)).toBeGreaterThan(0);
   });
 
   it("facts that are not the hold's own, a fixture at the read's boundary: operation B mined and final, and C a final cancelAll from Flow A's key before it; C's facts given B's transaction: still held, the hold and the operation as saved, nothing signed or posted, and no second send; B's own facts end the hold once, saved before any signature", async () => {
@@ -1325,6 +1444,7 @@ describe('each guard seen alone, on a rig of its own', () => {
     expect(await statusOf(step.txHash)).toBe(SUCCEEDED);
     const recorded = readOperation(maker.stateDir, step.holdId);
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const undo = factsSeam({ txHash: c });
     let reading: EventLine | undefined;
     try {
@@ -1332,6 +1452,7 @@ describe('each guard seen alone, on a rig of its own', () => {
     } finally {
       undo();
     }
+    const postedHeld = postsArrived(mr, arrivedFrom);
     console.log(`# C's facts with B's transaction: ${JSON.stringify(reading)}`);
     expect(reading).toMatchObject({ branch: 'notResolved', reason: `operation 1's transaction ${step.txHash} was not read at this cut` });
     expect(savedHold()).toEqual(heldWith(step.holdId, reading));
@@ -1340,6 +1461,8 @@ describe('each guard seen alone, on a rig of its own', () => {
     expect(await mr.handStep(maker)).toMatchObject({ kind: 'refused', reason: 'released', n: 1 });
     expect(rawSends()).toBe(sends);
     await releasedSaved(q1);
+    expect(postedHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom)).toBeGreaterThan(0);
   });
 });
 
@@ -1361,8 +1484,10 @@ describe('a start stop with no known answer, on a rig of its own', () => {
     const head = BigInt(String(await mr.rig.rpc('eth_blockNumber', [])));
     const at = mr.events(maker).length;
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     mr.courier.once('POST', '/v1/stops', { drop: true });
     const first = await maker.pass();
+    const postedFirstPass = postsArrived(mr, arrivedFrom);
     const read = since(at).filter((e) => e.kind === 'startStops');
     console.log(`# the start's stop with no answer: ${JSON.stringify({ first, read, answers: since(at).filter((e) => e.kind === 'stopAnswer'), open: [...maker.memory.start.open] })}`);
     expect(first.kind).toBe('complete');
@@ -1391,5 +1516,7 @@ describe('a start stop with no known answer, on a rig of its own', () => {
     const posted = postedSince(from2, fresh.gameId);
     expect(posted.map((p) => [Number(p.order.positionType), p.status]).sort()).toEqual(BOTH_SIDES.map((side) => [side, ADMITTED]));
     expect(lastIndex(from2, '/v1/stops')).toBeLessThan(firstIndex(from2, ORDERS_PATH));
+    expect(postedFirstPass).toBe(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: fresh.gameId })).toBeGreaterThan(0);
   });
 });

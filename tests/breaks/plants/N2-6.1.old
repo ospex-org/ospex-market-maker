@@ -1,0 +1,4 @@
+    const stopped = await this.sendStops([...decision.stops.filter((s) => !starting.has(lower(s.hash))), ...startStops]);
+    const signed = await this.#signAll(r, decision.wants, trip);
+    const posted = await this.#postAll(r, signed);
+    const block = await this.blockAfterStops();

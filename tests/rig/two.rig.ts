@@ -7,8 +7,9 @@
 import type { Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 
+import { readOrder, sameOrder } from '../../src/courier/record.js';
 import { rawHeader } from './chain.js';
-import { MOVED, MOVED_LINE, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { MOVED, MOVED_LINE, ORDERS_PATH, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
 /** A tick long enough for an ordinary pass to end inside it, so the loop waits there for a block past the stop. */
 const LONG_TICK = 20;
@@ -132,10 +133,12 @@ describe('never two numbers up at once', () => {
       mr.courier.afterAnswer = null;
     });
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const firstEvent = mr.events(maker).length;
     mr.courier.once('POST', '/v1/stops', { drop: true });
     await mr.serve(game.key, { spread: MOVED });
     const lost = await maker.pass();
+    const postedLost = postsArrived(mr, arrivedFrom);
     const header = (await rawHeader(mr.rig, 'latest')).number;
     const newLine = eventsSince(firstEvent).filter((e) => {
       const order = e.order as { gameId: string; lineTicks: number };
@@ -154,12 +157,16 @@ describe('never two numbers up at once', () => {
     expect(reads).toEqual([['-40'], ['-40']]);
     const answers = eventsSince(firstEvent).filter((e) => e.kind === 'stopAnswer' && typeof e.hash === 'string');
     expect(answers.map((e) => [e.hash, e.status])).toEqual(old.map((h) => [h, 'already stopped']));
+    expect(postedLost).toBe(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('the stop blocked before the courier: no new post, the old quotes still listed; once a stop has an answer for each hash, the new line', async () => {
     const { game } = await quotedGame();
     const reads = watchBook(game);
     const from = mr.courier.seen.length;
+    const firstEvent = mr.events(maker).length;
+    const arrivedFrom = mr.courier.arrived.length;
     mr.courier.once('POST', '/v1/stops', { block: true });
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();
@@ -168,40 +175,56 @@ describe('never two numbers up at once', () => {
       [-35, 0, 204],
       [-35, 1, 204],
     ]);
+    const blocked = { signed: signedOn(eventsSince(firstEvent), game, [0, 1]).length, posts: postsArrived(mr, arrivedFrom, { gameId: game.gameId }) };
     await maker.pass();
     await maker.pass();
     mr.courier.afterAnswer = null;
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 0 block', 'POST /v1/stops 200', 'POST /v1/orders 201', 'POST /v1/orders 201']);
     expect(reads).toEqual([['-40'], ['-40']]);
+    expect(blocked).toEqual({ signed: 0, posts: 0 });
+    expect(signedOn(eventsSince(firstEvent), game, [0, 1]).length).toBeGreaterThan(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('the stop blocked and a made-up 200 whose results each carry one key more: no new post until a later stop has a known answer, and the book never lists both lines', async () => {
     const { game, old } = await quotedGame();
     const reads = watchBook(game);
     const from = mr.courier.seen.length;
+    const firstEvent = mr.events(maker).length;
+    const arrivedFrom = mr.courier.arrived.length;
     mr.courier.once('POST', '/v1/stops', { answer: { status: 200, body: { account: mr.account, results: old.map((h) => ({ orderHash: h, status: 'stopped', more: true })) } } });
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 0 answer']);
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread).map((q) => q[0])).toEqual([-35, -35]);
+    const madeUp = { signed: signedOn(eventsSince(firstEvent), game, [0, 1]).length, posts: postsArrived(mr, arrivedFrom, { gameId: game.gameId }) };
     await maker.pass();
     await maker.pass();
     mr.courier.afterAnswer = null;
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 0 answer', 'POST /v1/stops 200', 'POST /v1/orders 201', 'POST /v1/orders 201']);
     expect(reads).toEqual([['-40'], ['-40']]);
+    expect(madeUp).toEqual({ signed: 0, posts: 0 });
+    expect(signedOn(eventsSince(firstEvent), game, [0, 1]).length).toBeGreaterThan(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("the stop committed at the courier, its genuine answer given one key more on each result: no post that pass; the answer as given: the post", async () => {
     const { game, old } = await quotedGame();
     const from = mr.courier.seen.length;
+    const firstEvent = mr.events(maker).length;
+    const arrivedFrom = mr.courier.arrived.length;
     mr.courier.once('POST', '/v1/stops', { rewrite: (body) => ({ ...(body as object), results: (body as { results: object[] }).results.map((r) => ({ ...r, more: true })) }) });
     await mr.serve(game.key, { spread: MOVED });
     await maker.pass();
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 200 rewrite']);
     for (const h of old) expect(await mr.record(h)).toMatchObject({ ended: 'stopped' });
+    const rewritten = { signed: signedOn(eventsSince(firstEvent), game, [0, 1]).length, posts: postsArrived(mr, arrivedFrom, { gameId: game.gameId }) };
     await maker.pass();
     await maker.pass();
     expect(stopsAndPosts(from)).toEqual(['POST /v1/stops 200 rewrite', 'POST /v1/stops 200', 'POST /v1/orders 201', 'POST /v1/orders 201']);
+    expect(rewritten).toEqual({ signed: 0, posts: 0 });
+    expect(signedOn(eventsSince(firstEvent), game, [0, 1]).length).toBeGreaterThan(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
 
@@ -212,6 +235,7 @@ describe('never two numbers up at once', () => {
       release = resolve;
     });
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
     const firstEvent = mr.events(maker).length;
     await mr.serve(game.key, { spread: MOVED });
     mr.courier.once('POST', '/v1/orders', { hold: held });
@@ -224,10 +248,18 @@ describe('never two numbers up at once', () => {
     await maker.pass();
     console.log(`# the requests: ${JSON.stringify(since(from))}`);
     expect(eventsSince(firstEvent).filter((e) => e.kind === 'quoteSigned').map((e) => e.orderHash)).toEqual(signed.map((e) => e.orderHash));
+    const signedOrders = signed.map((e) => readOrder(e.order, 'a signed quote'));
+    const ofSigned = mr.courier.arrived.slice(arrivedFrom).filter((a) => {
+      const order = (a.body as { order?: unknown } | null)?.order;
+      return a.method === 'POST' && a.path === ORDERS_PATH && order !== undefined && signedOrders.some((s) => sameOrder(s, readOrder(order, 'a post')));
+    }).length;
+    const otherPosts = postsArrived(mr, arrivedFrom, { gameId: game.gameId }) - ofSigned;
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([
       [-40, 0, 204],
       [-40, 1, 204],
     ]);
+    expect(otherPosts).toBe(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("a post answered EXPIRED, by a made-up answer in the courier's shape with the chain not advanced: recorded, the side empty; at the same header, the price changed so that each order has another hash, nothing signed or posted on that side; signed again from a newer one", async () => {
@@ -237,6 +269,8 @@ describe('never two numbers up at once', () => {
     const answer = await expiredAnswer();
     await mr.serve(game.key, { spread: MOVED });
     for (let i = 0; i < EXPIRED_ANSWERS; i++) mr.courier.once('POST', POST_PATH, { answer });
+    let postedAgainArrived: number | null = null;
+    let resignedArrived: number | null = null;
     try {
       await maker.pass();
       const lines = eventsSince(firstEvent);
@@ -252,10 +286,13 @@ describe('never two numbers up at once', () => {
       await mr.serve(game.key, { spread: REPRICED });
       const atSame = mr.events(maker).length;
       const seenAtSame = mr.courier.seen.length;
+      const arrivedAtSame = mr.courier.arrived.length;
+      const onRefused = (from: number): number => refusedSides.reduce((n, side) => n + postsArrived(mr, from, { gameId: game.gameId, side: side === 0 ? 0 : 1 }), 0);
       const same = await maker.pass();
       mr.holdNodeAt(null);
       const again = signedOn(eventsSince(atSame), game, refusedSides);
       const postedAgain = postsOn(seenAtSame, game, refusedSides);
+      postedAgainArrived = onRefused(arrivedAtSame);
       console.log(`# refused at the header ${h} on sides ${JSON.stringify(refusedSides)}, its requests ${JSON.stringify(since(from).slice(0, seenAtSame - from))}; the pass held at ${h} with the price changed: ${same.kind}, ${again.length} signed and ${postedAgain.length} posted on those sides`);
       expect(same.kind).toBe('complete');
       expect(again).toEqual([]);
@@ -270,10 +307,13 @@ describe('never two numbers up at once', () => {
       const tickOf = (es: EventLine[], side: number): number[] => es.filter((e) => (e.order as { positionType: number }).positionType === side).map((e) => (e.order as { oddsTick: number }).oddsTick);
       for (const side of refusedSides) expect(tickOf(resigned, side)).not.toEqual(tickOf(signed, side));
       expect(BigInt(String(resigned[0]?.courierBlock))).toBeLessThanOrEqual(h);
+      resignedArrived = onRefused(arrivedAtSame);
     } finally {
       mr.holdNodeAt(null);
       await spendAnswers(from, EXPIRED_ANSWERS);
     }
+    expect(postedAgainArrived).toBe(0);
+    expect(resignedArrived).toBeGreaterThan(0);
   });
 
   it('the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side', async () => {
@@ -288,12 +328,15 @@ describe('never two numbers up at once', () => {
     expect(lost).toHaveLength(2);
     maker = await mr.restart(maker);
     const atStart = mr.courier.seen.length;
+    const restartedAt = mr.events(maker).length;
+    const arrivedAtStart = mr.courier.arrived.length;
     await maker.pass();
     await mr.rig.increaseTime(1n);
     await mr.rig.mine(1);
     await maker.pass();
     expect(stopsAndPosts(atStart)[0]).toBe('POST /v1/stops 200');
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([]);
+    const waiting = { signed: signedOn(eventsSince(restartedAt), game, [0, 1]).length, posts: postsArrived(mr, arrivedAtStart, { gameId: game.gameId }) };
     const expiry = lost.reduce((a, e) => (BigInt((e.order as { expiry: string }).expiry) > a ? BigInt((e.order as { expiry: string }).expiry) : a), 0n);
     await mr.rig.increaseTime(expiry - (await mr.rig.time()) + 1n);
     await mr.rig.mine(1);
@@ -304,6 +347,9 @@ describe('never two numbers up at once', () => {
       [-40, 0, 204],
       [-40, 1, 204],
     ]);
+    expect(waiting).toEqual({ signed: 0, posts: 0 });
+    expect(signedOn(eventsSince(restartedAt), game, [0, 1]).length).toBeGreaterThan(0);
+    expect(postsArrived(mr, arrivedAtStart, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('a re-sign at the same line and price: the old stop commits before the new quote is admitted, and the new quote comes from the immediate pass', async () => {
@@ -497,6 +543,8 @@ describe("a move's stops awaited before anything is signed, on a rig of its own"
       if (method === POST && path === POST_PATH) orderPosts += 1;
     };
     const from = mr.courier.seen.length;
+    const arrivedFrom = mr.courier.arrived.length;
+    let postedWhileHeld: number | null = null;
     const at = mr.events(maker).length;
     mr.courier.once(POST, STOPS_PATH, { hold });
     const startedMs = Date.now();
@@ -527,6 +575,7 @@ describe("a move's stops awaited before anything is signed, on a rig of its own"
         posts: orderPosts,
       };
       console.log(`# while the move's stop is held: ${JSON.stringify(held)}`);
+      postedWhileHeld = postsArrived(mr, arrivedFrom);
       if (held.holding === 0 || held.settled || held.stopAnswers !== 0 || held.elapsedMs >= REQUEST_TIMEOUT_MS) throw new Error(`the move's stop is not held unanswered at the courier: ${JSON.stringify(held)}`);
       expect({ signed: held.signed, posts: held.posts }).toEqual({ signed: 0, posts: 0 });
       release();
@@ -545,5 +594,7 @@ describe("a move's stops awaited before anything is signed, on a rig of its own"
       await passing.catch(() => undefined);
       mr.courier.beforeForward = own;
     }
+    expect(postedWhileHeld).toBe(0);
+    expect(postsArrived(mr, arrivedFrom, { gameId: other.gameId })).toBeGreaterThan(0);
   });
 });

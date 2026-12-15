@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
 
-import { CENT, openReleased, ownOn, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { CENT, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
 const CROSS_204 = 196;
 /** One cent's fill of a quote at 204, in Flow A's risk. */
@@ -100,9 +100,12 @@ function blocksAfterStop(m: MakerOnRig, hashes: readonly string[]): bigint[] {
 describe('the room it signs', () => {
   it('eleven cents take the Bucks side whole: no Bucks quote after a kill and start; none either with the records gone, once the hand step has ended the hold', async () => {
     const game = await spreadOnly();
+    const opened = mark();
     await maker.pass();
+    const quoted = signedAndPosted(opened, game.gameId, 0);
     await whole(game.gameId, 0);
     expect(await mr.position(game.gameId, mr.rig.addresses.spread, -35, 0)).toEqual({ risk: 100_000n, profit: 104_000n });
+    const emptied = mark();
     await maker.pass();
     expect(await sideOf(game.gameId, 0)).toEqual([]);
 
@@ -111,8 +114,10 @@ describe('the room it signs', () => {
     await maker.pass();
     expect(await sideOf(game.gameId, 0)).toEqual([]);
     expect(await sideOf(game.gameId, 1)).toEqual([[204, '100000']]);
+    const beforeLoss = signedAndPosted(emptied, game.gameId, 0);
 
     for (const name of readdirSync(maker.stateDir)) rmSync(join(maker.stateDir, name), { recursive: true, force: true });
+    const lost: Mark = { lines: 0, arrived: mr.courier.arrived.length };
     maker = await mr.restart(maker);
     await maker.pass();
     expect(mr.events(maker).filter((e) => e.kind === 'recordsLost')).toHaveLength(1);
@@ -125,10 +130,16 @@ describe('the room it signs', () => {
     expect(mr.events(maker).filter((e) => e.kind === 'resumed')).toHaveLength(1);
     expect(await sideOf(game.gameId, 0)).toEqual([]);
     expect(await sideOf(game.gameId, 1)).toEqual([[204, '100000']]);
+    const afterLoss = signedAndPosted(lost, game.gameId, 0);
+    expect(beforeLoss).toEqual({ signed: 0, posts: 0 });
+    expect(afterLoss).toEqual({ signed: 0, posts: 0 });
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it("the line's threshold: once Flow A's filled risk on the line reaches 1,000,000, its quotes leave the book at the next pass and do not return; room signed before it may still fill", async () => {
     const game = await spreadOnly();
+    const opened = mark();
     await maker.pass();
     for (let round = 0; round < 4; round++) {
       await whole(game.gameId, 0);
@@ -148,6 +159,7 @@ describe('the room it signs', () => {
     expect(await filled(game.gameId)).toBe(THRESHOLD);
     await cent(game.gameId, 0);
     expect(await filled(game.gameId)).toBe(THRESHOLD + CENT_FILL);
+    const reached = mark();
     await maker.pass();
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([]);
     const at = mr.events(maker).length;
@@ -157,6 +169,11 @@ describe('the room it signs', () => {
     await maker.pass();
     expect(signedFor(mr.events(maker).slice(at), game.gameId)).toEqual([]);
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([]);
+    const pastThreshold = signedAndPosted(reached, game.gameId);
+    expect(pastThreshold).toEqual({ signed: 0, posts: 0 });
+    const quoted = signedAndPosted(opened, game.gameId);
+    expect(quoted.signed).toBeGreaterThan(0);
+    expect(quoted.posts).toBeGreaterThan(0);
   });
 
   it("a cent mined between the pass's header and its stop's answer, the stop held: the replacement, signed by the immediate pass from a header past the stop, is 90,400", async () => {
@@ -205,6 +222,7 @@ describe('the room it signs', () => {
     let letImmediateGo: () => void = () => undefined;
     mr.courier.once('POST', '/v1/stops', { hold: new Promise<void>((resolve) => (letStopsGo = resolve)) });
     const from = mr.events(maker).length;
+    const arrivedLoop = mr.courier.arrived.length;
     const looping = maker.loop(1, new AbortController().signal);
     onTestFailed(async () => {
       letStopsGo();
@@ -233,12 +251,15 @@ describe('the room it signs', () => {
     expect(signedFor(lines, game.gameId)).toEqual([]);
     expect(await sideOf(game.gameId, 0)).toEqual([]);
     expect(await sideOf(game.gameId, 1)).toEqual([]);
+    const postedBelow = postsArrived(mr, arrivedLoop, { gameId: game.gameId });
     mr.holdNodeAt(null);
     await maker.pass();
     expect(signedFor(mr.events(maker).slice(from), game.gameId)).toHaveLength(2);
     for (const e of signedFor(mr.events(maker).slice(from), game.gameId)) expect(BigInt((e.H as { number: string }).number), "the next pass's header at or past the courier block after the stop").toBeGreaterThanOrEqual(highest);
     expect(await sideOf(game.gameId, 0)).toEqual([[204, '100000']]);
     expect(await sideOf(game.gameId, 1)).toEqual([[204, '100000']]);
+    expect(postedBelow).toBe(0);
+    expect(postsArrived(mr, arrivedLoop, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('control: on a healthy node the replacement is admitted in the immediate pass, with its times recorded, and the records show one immediate pass between two ticks', async () => {
@@ -269,6 +290,7 @@ describe('the room it signs', () => {
     maker = await mr.restart(maker, { passSeconds: LONG_TICK });
     await maker.pass();
     const game = await spreadOnly();
+    const arrivedOpen = mr.courier.arrived.length;
     await maker.pass();
     const old = (await mr.book(game.gameId)).filter((q) => q.account.toLowerCase() === mr.account.toLowerCase());
     expect(old).toHaveLength(2);
@@ -280,6 +302,7 @@ describe('the room it signs', () => {
       }),
     });
     const at = mr.events(maker).length;
+    const arrivedAt = mr.courier.arrived.length;
     const expiry = old.reduce((a, q) => (BigInt(q.expiry) < a ? BigInt(q.expiry) : a), 2n ** 64n);
     await mr.rig.increaseTime(expiry - (await mr.rig.time()) - 10n);
     await mr.rig.mine(1);
@@ -290,5 +313,23 @@ describe('the room it signs', () => {
     console.log(`# the hand-off's lines: ${JSON.stringify(lines.map((e) => [e.kind, e.status ?? e.state ?? null, (e.order as { riskAmount?: string } | undefined)?.riskAmount ?? null]))}`);
     expect(lines.filter((e) => e.kind === 'stopAnswer' && ours.has(String(e.hash).toLowerCase()))).toHaveLength(2);
     expect(lines.filter((e) => e.kind === 'quoteSigned' && (e.order as { gameId: string }).gameId === game.gameId.toString())).toEqual([]);
+    expect(postsArrived(mr, arrivedAt, { gameId: game.gameId })).toBe(0);
+    expect(postsArrived(mr, arrivedOpen, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 });
+
+/** Where the maker's record and the courier's arrivals stand: a phase's signatures and posts are counted from a mark. */
+interface Mark {
+  lines: number;
+  arrived: number;
+}
+
+function mark(): Mark {
+  return { lines: mr.events(maker).length, arrived: mr.courier.arrived.length };
+}
+
+/** Flow A's signatures, and its posts as they arrived at the courier, on a game or on one side of it, since a mark. */
+function signedAndPosted(from: Mark, gameId: bigint, side?: 0 | 1): { signed: number; posts: number } {
+  const signed = signedFor(mr.events(maker).slice(from.lines), gameId).filter((e) => side === undefined || Number((e.order as { positionType?: unknown }).positionType) === side);
+  return { signed: signed.length, posts: postsArrived(mr, from.arrived, { gameId, side }) };
+}

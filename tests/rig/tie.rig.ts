@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { GAME_STATUS } from '../../src/chain/abi.js';
 import { OUTCOME } from '../../src/loop/settle.js';
-import { CENT, openReleased, ownOn, startMakerRig, type EventLine, type MakerOnRig, type MakerRig } from './maker.js';
+import { CENT, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type MakerOnRig, type MakerRig } from './maker.js';
 
 const DAY = 86_400n;
 const MINUTE = 60n;
@@ -65,9 +65,10 @@ function linesFor(gameId: bigint, kind?: string): EventLine[] {
 /**
  * A quoted spread game, a cent filled against Flow A's home quote, then scored 104 to 97 or voided `past` after its
  * start, or released by a stranger `past` after its day-30 clock; the maker's lines for it after the end, and what the
- * cent took from Flow A's coin and from the taker's.
+ * cent took from Flow A's coin and from the taker's. `afterEnd` counts the maker's signatures for the game after the end,
+ * and its posts for the game as they arrived at the courier then.
  */
-async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[]; took: Coins }> {
+async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Promise<{ game: { gameId: bigint }; after: EventLine[]; took: Coins; afterEnd: { signed: number; posts: number } }> {
   const game = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 20n * MINUTE });
   await maker.pass();
   expect(linesFor(game.gameId, 'quoteSigned')).toHaveLength(2);
@@ -87,9 +88,11 @@ async function endedAfterACent(kind: number | typeof RELEASE, past: bigint): Pro
     ]);
   }
   const at = mr.events(maker).length;
+  const signedAt = linesFor(game.gameId, 'quoteSigned').length;
+  const arrivedAt = mr.courier.arrived.length;
   await maker.pass();
   await maker.pass();
-  return { game, after: mr.events(maker).slice(at).filter((e) => e.gameId === game.gameId.toString()), took: { maker: before.maker - filled.maker, taker: before.taker - filled.taker } };
+  return { game, after: mr.events(maker).slice(at).filter((e) => e.gameId === game.gameId.toString()), took: { maker: before.maker - filled.maker, taker: before.taker - filled.taker }, afterEnd: { signed: linesFor(game.gameId, 'quoteSigned').length - signedAt, posts: postsArrived(mr, arrivedAt, { gameId: game.gameId }) } };
 }
 
 /** A second reporter: the rig's reporter's code at a new address, approved through the timelock. */
@@ -151,13 +154,17 @@ async function row(o: { home?: string; away?: string; seat2?: string | null; dat
 describe('the games it quotes', () => {
   it('control: a tied game with all three numbers gets its six quotes', async () => {
     const game = await mr.tiedGame();
+    const arrivedBefore = mr.courier.arrived.length;
     await maker.pass();
     expect(await quotesOf(game.gameId)).toEqual(SIX);
     expect(linesFor(game.gameId, 'gameTied')).toHaveLength(1);
+    expect(linesFor(game.gameId, 'quoteSigned').length).toBeGreaterThan(0);
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('a game not verified: no quote, no post, and one record of the chain as read, with no row read for it', async () => {
     const r = await row();
+    const arrivedBefore = mr.courier.arrived.length;
     const gameId = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: r.hints, start: null });
     await maker.pass();
     await maker.pass();
@@ -166,10 +173,12 @@ describe('the games it quotes', () => {
     const refused = linesFor(gameId, 'gameRefused');
     expect(refused).toHaveLength(1);
     expect(refused[0]).toMatchObject({ refusal: 'NOT_VERIFIED', chain: { home: r.home, away: r.away, date: r.date.toString(), start: '0', hints: r.hints }, feed: null });
+    expect({ signed: linesFor(gameId, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId }) }).toEqual({ signed: 0, posts: 0 });
   });
 
   it("a stranger's game with home and away swapped: no quote, no post, one record with both sides' names as read", async () => {
     const r = await row();
+    const arrivedBefore = mr.courier.arrived.length;
     const stranger = mr.rig.accounts.stranger;
     await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.coin, mr.rig.abis.TestCoin as Abi, 'mint', [stranger.address, STRANGER_PURSE]);
     await mr.rig.write(stranger, mr.rig.addresses.coin, mr.rig.abis.TestCoin as Abi, 'approve', [mr.rig.addresses.games, STRANGER_PURSE]);
@@ -180,10 +189,12 @@ describe('the games it quotes', () => {
     const refused = linesFor(gameId, 'gameRefused');
     expect(refused).toHaveLength(1);
     expect(refused[0]).toMatchObject({ refusal: 'NAMES_DIFFER', chain: { home: r.away, away: r.home }, feed: { home: r.home, away: r.away } });
+    expect({ signed: linesFor(gameId, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId }) }).toEqual({ signed: 0, posts: 0 });
   });
 
   it("near-copies with lower ids, one dated a minute off the row and one with an extra hint: neither quoted, each recorded; the creator's game quoted", async () => {
     const r = await row({ seat2: 'seat-two-id' });
+    const arrivedBefore = mr.courier.arrived.length;
     const minuteOff = await mr.makeGame({ home: r.home, away: r.away, date: r.date + MINUTE, hints: r.hints, start: r.date - 600n });
     const extraHint = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: [...r.hints, { seat: 1, id: '424242' }], start: r.date - 600n });
     const real = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: r.hints, start: r.date - 600n });
@@ -195,10 +206,16 @@ describe('the games it quotes', () => {
     expect(linesFor(minuteOff, 'gameRefused')).toMatchObject([{ refusal: 'DATE_DIFFERS', chain: { date: (r.date + MINUTE).toString() }, feed: { home: r.home } }]);
     expect(linesFor(extraHint, 'gameRefused')).toMatchObject([{ refusal: 'HINTS_DIFFER', feed: { feedIds: { seat2: 'seat-two-id', seat3: r.key } } }]);
     expect(await quotesOf(real)).toEqual(SIX);
+    expect([minuteOff, extraHint].map((g) => ({ signed: linesFor(g, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId: g }) }))).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    expect(postsArrived(mr, arrivedBefore, { gameId: real })).toBeGreaterThan(0);
   });
 
   it('two exact copies for one row: the lower id gets its six quotes; the other none, and a record', async () => {
     const r = await row();
+    const arrivedBefore = mr.courier.arrived.length;
     const lower = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: r.hints, start: r.date - 600n });
     const higher = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: r.hints, start: r.date - 600n });
     await maker.pass();
@@ -206,25 +223,33 @@ describe('the games it quotes', () => {
     expect(await quotesOf(higher)).toEqual([]);
     expect(postsFor(higher)).toBe(0);
     expect(linesFor(higher, 'gameRefused')).toMatchObject([{ refusal: 'NOT_THE_LOWEST_COPY' }]);
+    expect({ signed: linesFor(higher, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId: higher }) }).toEqual({ signed: 0, posts: 0 });
+    expect(postsArrived(mr, arrivedBefore, { gameId: lower })).toBeGreaterThan(0);
   });
 
   it("the start band alone: the date and hints the row's, the row's time two hours after the written start: no quote while out of the band, and a record", async () => {
     const r = await row();
+    const arrivedBefore = mr.courier.arrived.length;
     const gameId = await mr.makeGame({ home: r.home, away: r.away, date: r.date, hints: r.hints, start: r.date - 7_200n });
     await maker.pass();
     expect(await quotesOf(gameId)).toEqual([]);
     expect(postsFor(gameId)).toBe(0);
     expect(linesFor(gameId, 'gameRefused')).toMatchObject([{ refusal: 'START_OUT_OF_BAND', chain: { start: (r.date - 7_200n).toString(), date: r.date.toString() } }]);
+    expect({ signed: linesFor(gameId, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId }) }).toEqual({ signed: 0, posts: 0 });
   });
 
   it('a feed that never had a spread: no spread quote; the moneyline and the total quoted', async () => {
     const game = await mr.tiedGame({ odds: { spread: null } });
+    const arrivedBefore = mr.courier.arrived.length;
     await maker.pass();
     expect(await quotesOf(game.gameId)).toEqual(SIX.filter((q) => q[0] !== 'spread'));
+    expect(signedAndPostedOn(arrivedBefore, game.gameId, mr.rig.addresses.spread)).toEqual({ signed: 0, posts: 0 });
+    expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it("one side's price null, or between −100 and +100: that market not quoted and recorded raw; the game's other markets quoted", async () => {
     const base = { market: 'moneyline' as const, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
+    const arrivedBefore = mr.courier.arrived.length;
     const fifty = await mr.tiedGame({ odds: { moneyline: { ...base, homeOddsAmerican: 50, awayOddsAmerican: -120 } } });
     const none = await mr.tiedGame({ odds: { moneyline: { ...base, homeOddsAmerican: -150, awayOddsAmerican: null } } });
     await maker.pass();
@@ -236,6 +261,11 @@ describe('the games it quotes', () => {
     expect(raw(fifty.gameId)[0]?.served).toMatchObject({ homeOddsAmerican: 50, awayOddsAmerican: -120 });
     expect(raw(none.gameId).length).toBeGreaterThan(0);
     expect(raw(none.gameId)[0]?.served).toMatchObject({ homeOddsAmerican: -150, awayOddsAmerican: null });
+    expect([fifty, none].map((g) => signedAndPostedOn(arrivedBefore, g.gameId, mr.rig.addresses.moneyline))).toEqual([
+      { signed: 0, posts: 0 },
+      { signed: 0, posts: 0 },
+    ]);
+    expect([fifty, none].map((g) => postsArrived(mr, arrivedBefore, { gameId: g.gameId }) > 0)).toEqual([true, true]);
   });
 
   it('control: a number read earlier and not read since is quoted at, with its read time and age in the record', async () => {
@@ -269,6 +299,7 @@ describe('the games it quotes', () => {
   it('the earliest start: H 7:25, the written start 8:00, the row’s second time 7:30: the re-sign expires at 7:30, and nothing is signed at or after 7:30', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null }, dateIn: 45n * MINUTE, startBefore: 0n, matchTime: (date) => date - 30n * MINUTE });
     const matchTime = game.date - 30n * MINUTE;
+    const arrivedOpen = mr.courier.arrived.length;
     await maker.pass();
     const first = linesFor(game.gameId, 'quoteSigned');
     expect(first).toHaveLength(2);
@@ -282,42 +313,48 @@ describe('the games it quotes', () => {
     const resigned = linesFor(game.gameId, 'quoteSigned').slice(2);
     expect(resigned).toHaveLength(2);
     for (const e of resigned) expect((e.order as { expiry: string }).expiry).toBe(matchTime.toString());
+    const arrivedAtMatch = mr.courier.arrived.length;
     await mr.rig.increaseTime(matchTime - (await mr.rig.time()));
     await mr.rig.mine(1);
     await maker.pass();
     await maker.pass();
     expect(linesFor(game.gameId, 'quoteSigned')).toHaveLength(4);
     expect(await quotesOf(game.gameId)).toEqual([]);
+    expect(postsArrived(mr, arrivedAtMatch, { gameId: game.gameId })).toBe(0);
+    expect(postsArrived(mr, arrivedOpen, { gameId: game.gameId })).toBeGreaterThan(0);
   });
 
   it('a game scored after its quotes, one cent filled: nothing new signed, no quote on the book, and the end recorded once, the fill at the outcome', async () => {
-    const { game, after } = await endedAfterACent(REPORT.score, MINUTE);
+    const { game, after, afterEnd } = await endedAfterACent(REPORT.score, MINUTE);
     console.log(`# after the score: ${JSON.stringify(after.map((e) => e.kind))}`);
     expect(after.filter((e) => e.kind === 'quoteSigned')).toEqual([]);
     expect(await quotesOf(game.gameId)).toEqual([]);
     const ended = after.filter((e) => e.kind === 'gameEnded');
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ status: GAME_STATUS.scored, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.home })] });
+    expect(afterEnd).toEqual({ signed: 0, posts: 0 });
   });
 
   it('a game voided after its quotes, one cent filled: nothing new signed, no quote on the book, and the end recorded once, the fill at Void with a net of 0', async () => {
-    const { game, after } = await endedAfterACent(REPORT.void, DAY + MINUTE);
+    const { game, after, afterEnd } = await endedAfterACent(REPORT.void, DAY + MINUTE);
     console.log(`# after the void: ${JSON.stringify(after.map((e) => e.kind))}`);
     expect(after.filter((e) => e.kind === 'quoteSigned')).toEqual([]);
     expect(await quotesOf(game.gameId)).toEqual([]);
     const ended = after.filter((e) => e.kind === 'gameEnded');
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ status: GAME_STATUS.voided, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.void, net: '0' })] });
+    expect(afterEnd).toEqual({ signed: 0, posts: 0 });
   });
 
   it('a game released after its quotes, one cent filled: nothing new signed, no quote on the book, and the end recorded once, the fill at Void with a net of 0', async () => {
-    const { game, after } = await endedAfterACent(RELEASE, MINUTE);
+    const { game, after, afterEnd } = await endedAfterACent(RELEASE, MINUTE);
     console.log(`# after the release: ${JSON.stringify(after.map((e) => e.kind))}; the end: ${JSON.stringify(after.filter((e) => e.kind === 'gameEnded'))}`);
     expect(after.filter((e) => e.kind === 'quoteSigned')).toEqual([]);
     expect(await quotesOf(game.gameId)).toEqual([]);
     const ended = after.filter((e) => e.kind === 'gameEnded');
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ status: GAME_STATUS.released, fills: [expect.objectContaining({ lineTicks: -35, positionType: 0, outcome: OUTCOME.void, net: '0' })] });
+    expect(afterEnd).toEqual({ signed: 0, posts: 0 });
   });
 
   it('a cent filled against Flow A’s home quote: Flow A’s coin falls 9,600 and the taker’s 9,984, as the fill line holds them, and the line names the quote, whose own line holds the fair chance and the feed reading; the game voided, the market settled and both positions claimed by hand: each coin back where it was before the cent, as the record’s Void and net of 0 say', async () => {
@@ -342,6 +379,7 @@ describe('the games it quotes', () => {
   it("a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters", async () => {
     const reporter = mr.rig.addresses.reporter;
     const second = await secondReporter();
+    const arrivedBefore = mr.courier.arrived.length;
     const game = await mr.tiedGame();
     await maker.pass();
     expect(await quotesOf(game.gameId)).toEqual([]);
@@ -350,5 +388,15 @@ describe('the games it quotes', () => {
     expect(refused).toHaveLength(1);
     expect(refused[0]).toMatchObject({ refusal: 'REPORTERS_NOT_PUBLISHED' });
     expect((refused[0]?.chain as { reporters: string[] }).reporters.map((a) => a.toLowerCase())).toEqual([reporter.toLowerCase(), second]);
+    expect({ signed: linesFor(game.gameId, 'quoteSigned').length, posts: postsArrived(mr, arrivedBefore, { gameId: game.gameId }) }).toEqual({ signed: 0, posts: 0 });
   });
 });
+
+/** Flow A's signatures on one market of a game, by its scorer, and its posts there among the courier's arrivals from the one numbered `from` on. */
+function signedAndPostedOn(from: number, gameId: bigint, scorer: Address): { signed: number; posts: number } {
+  const on = (order: unknown): boolean => String((order as { scorer?: unknown } | null | undefined)?.scorer).toLowerCase() === scorer.toLowerCase();
+  return {
+    signed: linesFor(gameId, 'quoteSigned').filter((e) => on(e.order)).length,
+    posts: postsArrived(mr, from, { gameId, scorer }),
+  };
+}

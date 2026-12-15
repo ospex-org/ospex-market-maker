@@ -160,6 +160,11 @@ describe('the games it quotes', () => {
     expect(linesFor(game.gameId, 'gameTied')).toHaveLength(1);
     expect(linesFor(game.gameId, 'quoteSigned').length).toBeGreaterThan(0);
     expect(postsArrived(mr, arrivedBefore, { gameId: game.gameId })).toBeGreaterThan(0);
+    const byMarket = [mr.rig.addresses.spread, mr.rig.addresses.moneyline].map((s) => signedAndPostedOn(arrivedBefore, game.gameId, s));
+    expect(byMarket.map((n) => [n.signed > 0, n.posts > 0])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
   });
 
   it('a game not verified: no quote, no post, and one record of the chain as read, with no row read for it', async () => {

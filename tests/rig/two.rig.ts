@@ -7,8 +7,9 @@
 import type { Hex } from 'viem';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 
+import { readOrder, sameOrder } from '../../src/courier/record.js';
 import { rawHeader } from './chain.js';
-import { MOVED, MOVED_LINE, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { MOVED, MOVED_LINE, ORDERS_PATH, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
 /** A tick long enough for an ordinary pass to end inside it, so the loop waits there for a block past the stop. */
 const LONG_TICK = 20;
@@ -247,9 +248,11 @@ describe('never two numbers up at once', () => {
     await maker.pass();
     console.log(`# the requests: ${JSON.stringify(since(from))}`);
     expect(eventsSince(firstEvent).filter((e) => e.kind === 'quoteSigned').map((e) => e.orderHash)).toEqual(signed.map((e) => e.orderHash));
-    const quoteKey = (order: unknown): string => QUOTE_FIELDS.map((k) => String(((order ?? {}) as Record<string, unknown>)[k])).join(' ');
-    const own = new Set(signed.map((e) => quoteKey(e.order)));
-    const ofSigned = mr.courier.arrived.slice(arrivedFrom).filter((a) => own.has(quoteKey((a.body as { order?: unknown } | null)?.order))).length;
+    const signedOrders = signed.map((e) => readOrder(e.order, 'a signed quote'));
+    const ofSigned = mr.courier.arrived.slice(arrivedFrom).filter((a) => {
+      const order = (a.body as { order?: unknown } | null)?.order;
+      return a.method === 'POST' && a.path === ORDERS_PATH && order !== undefined && signedOrders.some((s) => sameOrder(s, readOrder(order, 'a post')));
+    }).length;
     const otherPosts = postsArrived(mr, arrivedFrom, { gameId: game.gameId }) - ofSigned;
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([
       [-40, 0, 204],
@@ -595,6 +598,3 @@ describe("a move's stops awaited before anything is signed, on a rig of its own"
     expect(postsArrived(mr, arrivedFrom, { gameId: other.gameId })).toBeGreaterThan(0);
   });
 });
-
-/** The fields that make a quote the quote it is, as an order carries them in a quoteSigned line and in a post. */
-const QUOTE_FIELDS = ['scorer', 'lineTicks', 'positionType', 'riskAmount', 'nonce'];

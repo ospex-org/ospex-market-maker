@@ -417,7 +417,7 @@
      "test": "never two numbers up at once > the stop delivered and its answer lost: no new post that pass; the next sends the stop again, hears 'already stopped', then posts",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:149"
+      "tests/rig/two.rig.ts:150"
      ]
     }
    ]
@@ -442,7 +442,7 @@
      "test": "never two numbers up at once > the stop blocked before the courier: no new post, the old quotes still listed; once a stop has an answer for each hash, the new line",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:172"
+      "tests/rig/two.rig.ts:173"
      ]
     }
    ]
@@ -487,7 +487,7 @@
      "test": "never two numbers up at once > a post answered EXPIRED, by a made-up answer in the courier's shape with the chain not advanced: recorded, the side empty; at the same header, the price changed so that each order has another hash, nothing signed or posted on that side; signed again from a newer one",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:295"
+      "tests/rig/two.rig.ts:298"
      ]
     }
    ]
@@ -512,7 +512,7 @@
      "test": "never two numbers up at once > the stop blocked and a made-up 200 whose results each carry one key more: no new post until a later stop has a known answer, and the book never lists both lines",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:197"
+      "tests/rig/two.rig.ts:198"
      ]
     }
    ]
@@ -537,7 +537,7 @@
      "test": "the games it quotes > a stranger's game with home and away swapped: no quote, no post, one record with both sides' names as read",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:187"
+      "tests/rig/tie.rig.ts:192"
      ]
     }
    ]
@@ -570,7 +570,7 @@
      "test": "the games it quotes > two exact copies for one row: the lower id gets its six quotes; the other none, and a record",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:223"
+      "tests/rig/tie.rig.ts:228"
      ]
     }
    ]
@@ -597,7 +597,7 @@
      "test": "the games it quotes > the start band alone: the date and hints the row's, the row's time two hours after the written start: no quote while out of the band, and a record",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:235"
+      "tests/rig/tie.rig.ts:240"
      ]
     }
    ]
@@ -626,7 +626,7 @@
      "test": "the games it quotes > a game whose reporters are not the courier's published list: no quote, no post, and one record naming its reporters",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:386"
+      "tests/rig/tie.rig.ts:391"
      ]
     }
    ]
@@ -651,7 +651,7 @@
      "test": "the games it quotes > a feed that never had a spread: no spread quote; the moneyline and the total quoted",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:245"
+      "tests/rig/tie.rig.ts:250"
      ]
     }
    ]
@@ -676,7 +676,7 @@
      "test": "the games it quotes > near-copies with lower ids, one dated a minute off the row and one with an extra hint: neither quoted, each recorded; the creator's game quoted",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:203"
+      "tests/rig/tie.rig.ts:208"
      ]
     }
    ]
@@ -701,7 +701,7 @@
      "test": "the games it quotes > the earliest start: H 7:25, the written start 8:00, the row’s second time 7:30: the re-sign expires at 7:30, and nothing is signed at or after 7:30",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:315"
+      "tests/rig/tie.rig.ts:320"
      ]
     }
    ]
@@ -727,7 +727,7 @@
      "test": "the games it quotes > one side's price null, or between −100 and +100: that market not quoted and recorded raw; the game's other markets quoted",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/tie.rig.ts:256"
+      "tests/rig/tie.rig.ts:261"
      ]
     },
     {
@@ -1865,7 +1865,7 @@
      "test": "the start's stops after a move whose posts the courier never received, on a rig of its own > a move's two replacement posts blocked before the courier, unexpired and at the current version, then a restart with no shutdown: the start's stops name the quotes the courier carries and neither of the two it never received; those two are absent from the courier, and Flow A's budget row is the same before and after each start stop",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:495"
+      "tests/rig/two.rig.ts:498"
      ]
     }
    ]
@@ -2109,7 +2109,7 @@
      "test": "a move's stops awaited before anything is signed, on a rig of its own > a move's stop held at the courier while a second game is free to quote: until the stop has its answer the pass signs nothing and posts nothing, on either game; once it is answered, both old quotes are stopped and counted, and then both games' quotes are signed and posted",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/two.rig.ts:577"
+      "tests/rig/two.rig.ts:580"
      ]
     }
    ]

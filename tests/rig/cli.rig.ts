@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_STATUS, GAMES_ABI } from '../../src/chain/abi.js';
 import { OPEN_GAMES_PAGE } from '../../src/chain/cut.js';
 import { CANCEL_ALL_ABI } from '../../src/hand/build.js';
-import { OPERATIONS_FOLDER, readOperation } from '../../src/hold/journal.js';
+import { OPERATIONS_FOLDER, readKeptTransaction, readOperation } from '../../src/hold/journal.js';
 import { READ_BUDGET_MS } from '../../src/loop/limits.js';
 import { utcDay } from '../../src/records/index.js';
 import { saveState, type MakerState } from '../../src/state/v3/index.js';
@@ -710,7 +710,7 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
 
   /** A raw transaction in the hand step's envelope, and the account that signed it; the case fails without one. */
   async function signedBy(raw: Hex | undefined): Promise<{ raw: Hex; by: Address }> {
-    if (raw === undefined || !isFeeMarket(raw)) throw new Error(`no fee-market raw transaction: ${String(raw)}`);
+    if (raw === undefined || !isFeeMarket(raw)) throw new Error(`no fee-market raw transaction: ${raw === undefined ? 'none' : `one whose hash is ${keccak256(raw)}`}`);
     return { raw, by: getAddress(await recoverTransactionAddress({ serializedTransaction: raw })) };
   }
 
@@ -743,9 +743,9 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     return c;
   }
 
-  function journalBytes(state: string): Record<string, string> {
+  function journalDigests(state: string): Record<string, Hex> {
     const folder = join(state, OPERATIONS_FOLDER);
-    return Object.fromEntries(readdirSync(folder).sort().map((name) => [name, readFileSync(join(folder, name), 'utf8')]));
+    return Object.fromEntries(readdirSync(folder).sort().map((name) => [name, keccak256(readFileSync(join(folder, name)))]));
   }
 
   it('control: its key file unlocked, cancelAll recorded, sent once and mined; released once its block is final, and then refused', async () => {
@@ -759,8 +759,10 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     expect(readOperation(c.state, HOLD_A)).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
     const sends = sendsSince(from);
     expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 1]);
-    expect(sends.raws).toEqual(run.signed);
+    expect(sends.raws.map((raw) => keccak256(raw))).toEqual(run.signed.map((raw) => keccak256(raw)));
     const receipt = await minedAs(sent.tx, run.signed[0]);
+    const kept = readKeptTransaction(c.state, HOLD_A, 1);
+    expect(kept.kind === 'kept' ? { kind: kept.kind, txHash: kept.txHash, bytesHash: keccak256(kept.raw) } : kept).toEqual({ kind: 'kept', txHash: receipt.transactionHash, bytesHash: receipt.transactionHash });
     await rig.mine(Number(PAST_FINAL));
     await finalAt(BigInt(receipt.blockNumber) + PAST_FINAL);
     const again = await handRun(c.settings);
@@ -800,7 +802,7 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     expect(readOperation(c.state, HOLD_B)).toMatchObject({ kind: 'recorded', n: 2, txHash: sent.tx });
     const sends = sendsSince(from);
     expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1]);
-    expect(sends.raws).toEqual(runs.flatMap((run) => run.signed));
+    expect(sends.raws.map((raw) => keccak256(raw))).toEqual(runs.flatMap((run) => run.signed).map((raw) => keccak256(raw)));
     await minedAs(sent.tx, sends.raws[0]);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
@@ -850,7 +852,7 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'operationOpen', 0]);
     const sends = sendsSince(from);
     expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 1]);
-    expect(sends.raws).toEqual(run.signed);
+    expect(sends.raws.map((raw) => keccak256(raw))).toEqual(run.signed.map((raw) => keccak256(raw)));
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
 
@@ -869,14 +871,14 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
       expect([run.code, sent?.n, sent?.answer]).toEqual([1, 1, answer]);
       if (sent === null) return;
       expect(readOperation(c.state, holdId)).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
-      const before = journalBytes(c.state);
+      const before = journalDigests(c.state);
       const again = await handRun(c.settings);
       expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'operationOpen', 0]);
-      expect(journalBytes(c.state)).toEqual(before);
+      expect(journalDigests(c.state)).toEqual(before);
       expect(await rig.rpc('eth_getTransactionByHash', [sent.tx])).toBeNull();
       const sends = sendsSince(from);
       expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 0]);
-      expect(sends.raws).toEqual(run.signed);
+      expect(sends.raws.map((raw) => keccak256(raw))).toEqual(run.signed.map((raw) => keccak256(raw)));
       const raw = sends.raws[0];
       expect(raw === undefined ? null : keccak256(raw)).toBe(sent.tx);
       expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);

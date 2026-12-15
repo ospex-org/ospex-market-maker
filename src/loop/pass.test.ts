@@ -917,4 +917,16 @@ describe('a fill’s line: the reading the pass first observed for it', () => {
     ]);
     expect([lines.size, saved?.cursor.next]).toEqual([fills.length, FILL_NEXT]);
   });
+
+  it('a fill on a market contract that is none of the set’s three: its market is unknown, whatever the feed answered for the game; the line is written and the cursor moves', () => {
+    const fill = { ...fillOn(GAME, 0, 21), scorer: addr(0x99) };
+    const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
+    expect([lines.get(fill.orderHash)?.firstObserved, lines.size, saved?.cursor.next]).toEqual([{ passAt: FILL_PASS_AT.toISOString(), unavailable: 'marketUnknown' }, 1, FILL_NEXT]);
+  });
+
+  it('a fill whose side is neither 0 nor 1: its market is unknown, whatever the feed answered for its line; the line is written and the cursor moves', () => {
+    const fill = fillOn(GAME, 2, 22);
+    const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
+    expect([lines.get(fill.orderHash)?.firstObserved, lines.size, saved?.cursor.next]).toEqual([{ passAt: FILL_PASS_AT.toISOString(), unavailable: 'marketUnknown' }, 1, FILL_NEXT]);
+  });
 });

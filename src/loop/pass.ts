@@ -8,7 +8,7 @@ import { HAND_STEP, judgeHold } from '../hold/release.js';
 import { budgetOf, capMessage, consumedSinceTrip, droppedAboveFinal, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
 import { filledByHash, filledFinal, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
 import { checkMoney } from '../policy/money.js';
-import type { Market, MarketPrice, MarketRefusal, ServedNumbers } from '../policy/price.js';
+import type { Fraction, Market, MarketPrice, MarketRefusal, ServedNumbers, SideIndex } from '../policy/price.js';
 import { chooseLowest, type TieAnswer, type Tied } from '../policy/tie.js';
 import { printLifecycle, type EventWriter } from '../records/index.js';
 import type { Settings } from '../settings/index.js';
@@ -904,8 +904,12 @@ export async function stopEverything(state: MakerState, memory: LoopMemory, deps
 /** The source a fill's first-observed reading names: the feed, by its game key. */
 const READING_SOURCE = 'feed';
 
-/** Why a fill's line holds no reading first observed, by the log's names. */
+/**
+ * Why a fill's line holds no reading first observed, by the log's names. `marketUnknown` says the fill itself is not of
+ * a market the maker knows; every other reason says what the pass's odds held for a fill that is.
+ */
 const READING_UNAVAILABLE = {
+  marketUnknown: 'marketUnknown',
   gameNotRead: 'gameNotRead',
   feedUnavailable: 'feedUnavailable',
   numbersMissing: 'numbersMissing',
@@ -927,13 +931,23 @@ type FirstObserved = { passAt: string } & (
       key: string;
       served: ServedNumbers;
       stamps: Record<'upstreamLastUpdated' | 'pollCapturedAt' | 'changedAt', string>;
-      fair: { n: string; d: string };
+      fair: ReturnType<typeof writtenFair>;
     }
-  | { unavailable: typeof READING_UNAVAILABLE.gameNotRead }
+  | { unavailable: typeof READING_UNAVAILABLE.marketUnknown | typeof READING_UNAVAILABLE.gameNotRead }
   | { unavailable: typeof READING_UNAVAILABLE.feedUnavailable; answer: Exclude<OddsRead['kind'], 'odds'> }
   | { unavailable: typeof READING_UNAVAILABLE.numbersMissing | typeof READING_UNAVAILABLE.lineNotPresent; served: ServedNumbers }
   | { unavailable: typeof READING_UNAVAILABLE.priceRefused; refusal: MarketRefusal; served: ServedNumbers }
 );
+
+/** A fair chance as the log writes one: n over d as decimal strings. */
+function writtenFair(fair: Fraction): { n: string; d: string } {
+  return { n: fair.n.toString(), d: fair.d.toString() };
+}
+
+/** Whether a fill's position type is one of a market's two sides. */
+function isSide(positionType: number): positionType is SideIndex {
+  return positionType === 0 || positionType === 1;
+}
 
 /**
  * The reading a pass first observed for a fill: the pass's own odds answer for the fill's game, priced by `priceGame`
@@ -942,17 +956,19 @@ type FirstObserved = { passAt: string } & (
  */
 function firstObserved(fill: Fill, odds: ReadResult['odds'], pricing: { set: BettingSet; marginBps: number }, at: Date): FirstObserved {
   const passAt = at.toISOString();
+  const market = marketOf(pricing.set, fill.scorer);
+  const sideIndex = fill.makerPositionType;
+  if (market === null || !isSide(sideIndex)) return { passAt, unavailable: READING_UNAVAILABLE.marketUnknown };
   const answer = odds.find((o) => o.gameId === fill.gameId)?.answer;
   if (answer === undefined) return { passAt, unavailable: READING_UNAVAILABLE.gameNotRead };
   if (answer.kind !== 'odds') return { passAt, unavailable: READING_UNAVAILABLE.feedUnavailable, answer: answer.kind };
-  const market = marketOf(pricing.set, fill.scorer);
-  const price = priceGame(answer, pricing.marginBps).find((p) => p.market === market);
-  if (market === null || price === undefined) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: {} };
-  if (price.kind === 'refused' && price.reason === 'NUMBERS_MISSING') return { passAt, unavailable: READING_UNAVAILABLE.numbersMissing, served: price.served };
-  if (price.kind === 'refused') return { passAt, unavailable: READING_UNAVAILABLE.priceRefused, refusal: price.reason, served: price.served };
-  const side = price.lineTicks === fill.lineTicks ? price.sides[fill.makerPositionType] : undefined;
   const numbers = answer[market];
-  if (side === undefined || numbers === null) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: price.served };
+  const price = priceGame(answer, pricing.marginBps).find((p) => p.market === market);
+  if (numbers === null || price === undefined || (price.kind === 'refused' && price.reason === 'NUMBERS_MISSING')) {
+    return { passAt, unavailable: READING_UNAVAILABLE.numbersMissing, served: price?.served ?? {} };
+  }
+  if (price.kind === 'refused') return { passAt, unavailable: READING_UNAVAILABLE.priceRefused, refusal: price.reason, served: price.served };
+  if (price.lineTicks !== fill.lineTicks) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: price.served };
   const { upstreamLastUpdated, pollCapturedAt, changedAt } = numbers.at;
   return {
     passAt,
@@ -960,7 +976,7 @@ function firstObserved(fill: Fill, odds: ReadResult['odds'], pricing: { set: Bet
     key: answer.gameId,
     served: price.served,
     stamps: { upstreamLastUpdated: upstreamLastUpdated.served, pollCapturedAt: pollCapturedAt.served, changedAt: changedAt.served },
-    fair: { n: side.fair.n.toString(), d: side.fair.d.toString() },
+    fair: writtenFair(price.sides[sideIndex].fair),
   };
 }
 

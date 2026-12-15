@@ -243,6 +243,16 @@ describe('a fill’s line through the pass’s writer: its quote’s fair chance
     recordFills(again.state, [f], CURSOR + 1n, { ...again.deps, writer: port() });
     expect([logCensus(dir), restart(dir).state.cursor.next]).toEqual([new Map([[fillIdentity(f), 1]]), CURSOR + 1n]);
   });
+
+  it('a fill line whose identity is not one of the read the writer was given: it throws, naming the identity, before that line is written and before the cursor moves', () => {
+    const { dir, deps } = rig();
+    saveState(dir, emptyState());
+    const given = fill(CURSOR, 0xa0, 1);
+    const other = fill(CURSOR, 0xa0, 2, { logIndex: 1 });
+    const port = fillLineWriter(writerAt(dir), [given], observed, new Date(NOW));
+    expect(() => recordFills(emptyState(), [other], CURSOR + 1n, { ...deps, writer: port })).toThrow(`fill line: identity ${fillIdentity(other)} is not a fill of the read`);
+    expect([logCensus(dir).size, restart(dir).state.cursor.next]).toEqual([0, CURSOR]);
+  });
 });
 
 describe('a quote’s event before its post', () => {

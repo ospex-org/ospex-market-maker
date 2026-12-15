@@ -318,18 +318,32 @@ export function startChild(built: Built, args: readonly string[], place: Place, 
   };
 }
 
-/** The build's signing watch for one child, as the child's command line names it: its URL, carrying the child's own file. */
+/**
+ * The build's signing watch for one child, as the child's command line names it: its URL, carrying the child's own
+ * file, which is made here, empty, before the child starts.
+ */
 export function watchSigning(built: Built, place: Place): string {
+  const into = join(place.root, SIGNED_FILE);
+  writeFileSync(into, '', { flag: 'wx' });
   const url = pathToFileURL(built.watch);
-  url.searchParams.set(WATCH_INTO, join(place.root, SIGNED_FILE));
+  url.searchParams.set(WATCH_INTO, into);
   return url.href;
 }
 
-/** The transactions a child signed, as its signing watch wrote them in the child's folder: none when it signed none. */
+/**
+ * Every transaction a child signed, as its signing watch wrote them in the child's folder: each whole line one, the
+ * same bytes twice counted twice. A file that is missing, cannot be read, ends inside a line or holds a line that is
+ * not a transaction fails the set-up: it is never read as no signatures.
+ */
 export function signedIn(place: Place): Hex[] {
   const path = join(place.root, SIGNED_FILE);
-  if (!existsSync(path)) return [];
-  return readFileSync(path, 'utf8').split('\n').flatMap((line) => (isHex(line) ? [line] : []));
+  if (!existsSync(path)) throw new Error(`the signing watch's file is missing: ${path}`);
+  const lines = readFileSync(path, 'utf8').split('\n');
+  if (lines.pop() !== '') throw new Error(`the signing watch's file ends inside a line: ${path}`);
+  return lines.map((line, at) => {
+    if (!isHex(line)) throw new Error(`line ${at + 1} of the signing watch's file is not a transaction: ${path}`);
+    return line;
+  });
 }
 
 /** An account of the rig with its own key: the rig's accounts are the local chain's published ones. */

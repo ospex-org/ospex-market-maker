@@ -319,7 +319,69 @@ describe('nothing per tick; every fill recorded', () => {
     expect(rows[0]?.repeats).toBe(0);
     expect(maker.state().fills.filter((f) => f.fill.transactionHash.toLowerCase() === fill.transactionHash)).toHaveLength(1);
   });
+
+  it('a quote signed while the feed reads A, filled after the feed moved to B, seen by a pass, then the feed at C and a start from disk: the fill’s line holds the quote’s fair chance worked from A, and the reading first observed with its fair chance as B, never A in its place and never C', async () => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    const signedAtA = new Map(mr.events(maker).filter((e) => e.kind === 'quoteSigned').map((e) => [String(e.orderHash).toLowerCase(), e.fair]));
+    await mr.serve(game.key, { spread: READING_B });
+    const stampsB = mr.feed.odds.get(game.key)?.spread;
+    await cent(game.gameId);
+    const [fill] = (await census()).filter((f) => f.args.gameId === game.gameId);
+    if (fill === undefined) throw new Error('no fill in the census');
+    const passFrom = Date.now();
+    await maker.pass();
+    const passTo = Date.now();
+    await mr.serve(game.key, { spread: READING_C });
+    const askedFrom = mr.feed.asked.length;
+    maker = await mr.restart(maker);
+    await maker.pass();
+    await maker.pass();
+    const rows = rowFor(table(), fill);
+    const row = rows[0];
+    if (row === undefined) throw new Error('no row for the fill in the month’s table');
+    const side = Number(row.fields.positionType);
+    const observed = row.fields.firstObserved as Record<string, unknown> | undefined;
+    console.log(`# the fill's line: ${JSON.stringify(row.fields)}`);
+    expect([rows.length, row.repeats]).toEqual([1, 0]);
+    expect(signedAtA.get(fill.orderHash)).toEqual(FAIR_A[side]);
+    expect(mr.feed.asked.slice(askedFrom)).toContain(`/v1/games/${game.key}/odds`);
+    expect({ quoteFair: row.fields.quoteFair, source: observed?.source, key: observed?.key, served: observed?.served, stamps: observed?.stamps, fair: observed?.fair }).toEqual({
+      quoteFair: FAIR_A[side],
+      source: 'feed',
+      key: game.key,
+      served: { homeLine: READING_B.homeLine, homeOddsAmerican: READING_B.homeOddsAmerican, awayOddsAmerican: READING_B.awayOddsAmerican },
+      stamps: { upstreamLastUpdated: stampsB?.upstreamLastUpdated, pollCapturedAt: stampsB?.pollCapturedAt, changedAt: stampsB?.changedAt },
+      fair: FAIR_B[side],
+    });
+    expect(Date.parse(String(observed?.passAt))).toBeGreaterThanOrEqual(passFrom);
+    expect(Date.parse(String(observed?.passAt))).toBeLessThanOrEqual(passTo);
+  });
 });
+
+/** The spread on the golden line at home −120 and away +100: the reading B, after the quote was signed at the golden −110 both ways. */
+const READING_B = { market: 'spread' as const, homeLine: -3.5, awayLine: 3.5, homeOddsAmerican: -120, awayOddsAmerican: 100, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };
+
+/** The spread on the golden line at home −130 and away +110: the reading C, served before the start from disk. */
+const READING_C = { ...READING_B, homeOddsAmerican: -130, awayOddsAmerican: 110 };
+
+/**
+ * Each side's fair chance at A, the golden −110 both ways, worked by hand: each implied chance is 110/210, so each side
+ * is 110·210 = 23,100 over 46,200.
+ */
+const FAIR_A = [
+  { n: '23100', d: '46200' },
+  { n: '23100', d: '46200' },
+];
+
+/**
+ * Each side's fair chance at B, worked by hand: home 120/220, away 100/200; home 120·200 = 24,000 and away
+ * 100·220 = 22,000, each over 46,000.
+ */
+const FAIR_B = [
+  { n: '24000', d: '46000' },
+  { n: '22000', d: '46000' },
+];
 
 /** The calls the maker's node forwarded from the one numbered `from` that read a market's outcome for the game given. */
 function outcomeReads(from: number, gameId: bigint): string[] {

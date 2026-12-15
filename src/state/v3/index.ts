@@ -5,7 +5,8 @@ import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 import type { Fill } from '../../chain/index.js';
 import { addFills, fillIdentity, markDropped, type FillSeen, type ReservationState } from '../../policy/ledger.js';
 import { writeWholeFile } from '../../records/durable.js';
-import { readMonth, utcDay, type EventWriter } from '../../records/index.js';
+import { readMonth, utcDay, type EventPort, type EventWriter } from '../../records/index.js';
+import { quoteFairs, type QuoteFair } from '../../records/quote.js';
 
 /** The state file's name in the state folder. */
 export const STATE_FILE = 'maker-state.json';
@@ -315,7 +316,7 @@ function nextMonth(month: string): string {
 
 /** What the fill steps need: the event log, the identities it holds, the clock for the cursor's day, and the save. */
 export interface FillDeps {
-  writer: EventWriter;
+  writer: EventPort;
   logged: Set<string>;
   now: () => Date;
   save: (state: MakerState) => void;
@@ -358,4 +359,27 @@ export function recordDropped(state: MakerState, commonCut: bigint, holds: (bloc
 export async function recordThenPost<T>(writer: EventWriter, quote: Record<string, unknown>, post: () => Promise<T>): Promise<T> {
   writer.write('quoteSigned', quote);
   return post();
+}
+
+/**
+ * The log as the fill steps write a read's fills to it: each `fill` line given its quote's fair chance from the log,
+ * `quoteFair`, and what the pass first observed for the fill, `firstObserved`; every other line written as it is. The
+ * log is read for the quotes once, at the first fill line, for every fill of the read, from the UTC day of `at` back.
+ * A read that fails throws before that line is written, and nothing here catches.
+ */
+export function fillLineWriter(writer: EventWriter, read: readonly Fill[], firstObserved: (fill: Fill) => unknown, at: Date): EventPort {
+  const byIdentity = new Map(read.map((f) => [fillIdentity(f), f]));
+  let fairOf: ((hash: string) => QuoteFair) | undefined;
+  return {
+    write(kind, payload = {}) {
+      if (kind !== 'fill') {
+        writer.write(kind, payload);
+        return;
+      }
+      const fill = byIdentity.get(String(payload.identity));
+      if (fill === undefined) throw new Error(`fill line: identity ${String(payload.identity)} is not a fill of the read`);
+      fairOf ??= quoteFairs(writer.folder, read.map((f) => f.orderHash), at);
+      writer.write(kind, { ...payload, quoteFair: fairOf(fill.orderHash), firstObserved: firstObserved(fill) });
+    },
+  };
 }

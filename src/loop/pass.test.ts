@@ -14,9 +14,9 @@ import { cancelAllInput } from '../hand/build.js';
 import type { HandStepFacts } from '../hold/release.js';
 import { EventWriter, readMonth, type EventKind } from '../records/index.js';
 import { parseSettings } from '../settings/index.js';
-import type { MakerState, StoredReservation } from '../state/v3/index.js';
+import { recordFills, type MakerState, type StoredReservation } from '../state/v3/index.js';
 import { Episodes } from './episodes.js';
-import { freshMemory, runPass, stopEverything, type CourierPort, type LoopMemory, type PassDeps, type PassReport } from './pass.js';
+import { fillLines, freshMemory, runPass, stopEverything, type CourierPort, type LoopMemory, type PassDeps, type PassReport } from './pass.js';
 import type { ReadInput, ReadResult } from './reads.js';
 import { OUTCOME, type OutcomeRead } from './settle.js';
 
@@ -836,5 +836,97 @@ describe('a number at the staleness ceiling', () => {
       { kind: 'held', hold: 'stale', key: STALE_KEY, state: 'held', ageSeconds: CEILING_SECONDS + 1 },
       { kind: 'held', hold: 'stale', key: STALE_KEY, state: 'released' },
     ]);
+  });
+});
+
+/** The feed's key for game 429, as `readOf` answers it. */
+const FEED_KEY = '9001';
+
+/** The feed's three times for the spread in the fill cases, as served. */
+const STAMP = instant(H_TIME - 60n);
+
+/** The pass's instant in the fill cases, and the cursor its read moves to. */
+const FILL_PASS_AT = new Date('2026-12-02T01:50:00.000Z');
+const FILL_NEXT = 901n;
+
+/** The margin of the fill cases: a fair chance is worked before the margin, so any margin gives the same one. */
+const FILL_MARGIN_BPS = 200;
+
+/**
+ * The away side's fair chance at home −115 and away −105, worked by hand: 115/215 and 105/205, so away is
+ * 105·215 = 22,575 over 115·205 + 22,575 = 46,150.
+ */
+const AWAY_FAIR_115_105 = { n: '22575', d: '46150' };
+
+/** The feed's answer for a game's spread at a home line and two prices, the other markets null. */
+function spreadAnswer(home: number | null, away: number, homeLine = -6.5): OddsAnswer {
+  const at = { upstreamLastUpdated: STAMP, pollCapturedAt: STAMP, changedAt: STAMP };
+  return { kind: 'odds', status: 200, gameId: FEED_KEY, moneyline: null, spread: { at, homeLine, awayLine: -homeLine, homeOddsAmerican: home, awayOddsAmerican: away }, total: null };
+}
+
+/** A read's fills recorded through the pass's fill lines into a fresh state folder: the fill lines by quote hash, and the state last saved. */
+function recordedWithOdds(odds: ReadResult['odds'], fills: Fill[]): { lines: Map<string, Record<string, unknown>>; saved: MakerState | undefined } {
+  const dir = mkdtempSync(join(tmpdir(), 'loop-fill-'));
+  folders.push(dir);
+  const now = (): Date => FILL_PASS_AT;
+  const start: MakerState = { account: ACCOUNT, reservations: [], fills: [], cursor: { next: 900n, day: '2026-12-02' }, finalSeen: null, hold: null, capTrip: null, settled: [] };
+  const saves: MakerState[] = [];
+  const writer = fillLines(new EventWriter(dir, now), { matched: fills, odds }, { set: SET, settings: { marginBps: FILL_MARGIN_BPS }, now });
+  recordFills(start, fills, FILL_NEXT, { writer, logged: new Set(), now, save: (s) => saves.push(s) });
+  const lines = new Map<string, Record<string, unknown>>();
+  for (const line of readMonth(dir, '2026-12').lines) if (line.kind === 'event' && line.event.kind === 'fill') lines.set(String(line.event.orderHash), line.event);
+  return { lines, saved: saves.at(-1) };
+}
+
+describe('a fill’s line: the reading the pass first observed for it', () => {
+  it('is the pass’s own odds for the fill’s game, priced by the pass’s pricing at the fill’s market and line: the numbers and the feed’s three times as served, its key, the fill’s side’s fair chance and the pass’s instant; the cursor moves', () => {
+    const fill = fillOn(GAME, 1, 1);
+    const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
+    expect(lines.get(fill.orderHash)?.firstObserved).toEqual({
+      passAt: FILL_PASS_AT.toISOString(),
+      source: 'feed',
+      key: FEED_KEY,
+      served: { homeLine: -6.5, homeOddsAmerican: -115, awayOddsAmerican: -105 },
+      stamps: { upstreamLastUpdated: STAMP.served, pollCapturedAt: STAMP.served, changedAt: STAMP.served },
+      fair: AWAY_FAIR_115_105,
+    });
+    expect(saved?.cursor.next).toBe(FILL_NEXT);
+  });
+
+  it('where the pass observed no reading at the fill’s line, says why, each reason once, with the numbers where the feed served some; every line is written and the cursor moves', () => {
+    const notRead = fillOn(GAME, 0, 11);
+    const feedDown = fillOn(GAME + 1n, 0, 12);
+    const missing = fillOn(GAME + 2n, 0, 13);
+    const otherLine = fillOn(GAME + 3n, 0, 14);
+    const refused = fillOn(GAME + 4n, 0, 15);
+    const odds: ReadResult['odds'] = [
+      { gameId: GAME + 1n, answer: { kind: 'unreadable', status: 503, detail: 'the feed answered 503' } },
+      { gameId: GAME + 2n, answer: spreadAnswer(null, -105) },
+      { gameId: GAME + 3n, answer: spreadAnswer(-115, -105, -7.5) },
+      { gameId: GAME + 4n, answer: spreadAnswer(100, 100) },
+    ];
+    const fills = [notRead, feedDown, missing, otherLine, refused];
+    const { lines, saved } = recordedWithOdds(odds, fills);
+    const passAt = FILL_PASS_AT.toISOString();
+    expect(fills.map((f) => lines.get(f.orderHash)?.firstObserved)).toEqual([
+      { passAt, unavailable: 'gameNotRead' },
+      { passAt, unavailable: 'feedUnavailable', answer: 'unreadable' },
+      { passAt, unavailable: 'numbersMissing', served: { homeLine: -6.5, homeOddsAmerican: null, awayOddsAmerican: -105 } },
+      { passAt, unavailable: 'lineNotPresent', served: { homeLine: -7.5, homeOddsAmerican: -115, awayOddsAmerican: -105 } },
+      { passAt, unavailable: 'priceRefused', refusal: 'NOT_A_BOOK', served: { homeLine: -6.5, homeOddsAmerican: 100, awayOddsAmerican: 100 } },
+    ]);
+    expect([lines.size, saved?.cursor.next]).toEqual([fills.length, FILL_NEXT]);
+  });
+
+  it('a fill on a market contract that is none of the set’s three: its market is unknown, whatever the feed answered for the game; the line is written and the cursor moves', () => {
+    const fill = { ...fillOn(GAME, 0, 21), scorer: addr(0x99) };
+    const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
+    expect([lines.get(fill.orderHash)?.firstObserved, lines.size, saved?.cursor.next]).toEqual([{ passAt: FILL_PASS_AT.toISOString(), unavailable: 'marketUnknown' }, 1, FILL_NEXT]);
+  });
+
+  it('a fill whose side is neither 0 nor 1: its market is unknown, whatever the feed answered for its line; the line is written and the cursor moves', () => {
+    const fill = fillOn(GAME, 2, 22);
+    const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
+    expect([lines.get(fill.orderHash)?.firstObserved, lines.size, saved?.cursor.next]).toEqual([{ passAt: FILL_PASS_AT.toISOString(), unavailable: 'marketUnknown' }, 1, FILL_NEXT]);
   });
 });

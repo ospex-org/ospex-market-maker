@@ -10,7 +10,7 @@ import type { PassReport } from '../../src/loop/pass.js';
 import { filledByHash, lineBookAt, sideRoom } from '../../src/policy/ledger.js';
 import type { StoredReservation } from '../../src/state/v3/index.js';
 import { courierDir, courierModule } from './courier.js';
-import { openReleased, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
+import { openReleased, postsArrived, startMakerRig, type EventLine, type GameFixture, type MakerOnRig, type MakerRig } from './maker.js';
 
 /** The maker's pass on these rigs, in seconds: a quote's re-sign falls due in the last twenty seconds of its life. */
 const PASS_SECONDS = 20;
@@ -310,6 +310,8 @@ interface StopThenReplay {
   held: bigint;
   /** A block of the courier's book page read by the case after the stop, above the held header. */
   courierAfter: bigint;
+  /** The courier's arrivals before the replay's pass: the first that pass sends is the one numbered this. */
+  replayArrived: number;
 }
 
 /**
@@ -385,6 +387,7 @@ async function stopThenReplay(mr: MakerRig, owned: Owned, name: string, pageRead
 
   const replayFrom = mr.events(maker).length;
   const replaySeen = mr.courier.seen.length;
+  const replayArrived = mr.courier.arrived.length;
   let atRelease: LetGo | null = null;
   mr.courier.beforeForward = async (method, path) => {
     if (atRelease !== null || lock === null || method !== 'POST' || path !== ORDERS_ROUTE) return;
@@ -412,7 +415,7 @@ async function stopThenReplay(mr: MakerRig, owned: Owned, name: string, pageRead
     return r === undefined ? null : identity(r);
   });
   console.log(`# ${name}, before the judged pass: ${text({ held, courierAfter, replayed, replayedBlock, released, stopped: before })}`);
-  return { maker, w, stopped, replayed, replayedBlock, held, courierAfter };
+  return { maker, w, stopped, replayed, replayedBlock, held, courierAfter, replayArrived };
 }
 
 describe('a stopped quote is released only on a courier block seen after its stop, on rigs of their own', () => {
@@ -424,6 +427,8 @@ describe('a stopped quote is released only on a courier block seen after its sto
       await h.w.pass(JUDGED_PASS);
       const records = h.stopped.map((q) => recordOf(h.maker, q.orderHash) ?? null);
       const signed = signedOnLine(h.w, [REPLAY_PASS, JUDGED_PASS], h.stopped[0] as StoredReservation);
+      const { gameId, scorer, lineTicks } = h.stopped[0] as StoredReservation;
+      const postedOnLine = postsArrived(mr, h.replayArrived, { gameId, scorer, lineTicks });
       console.log(`# A, judged: ${text({ held: h.held, courierAfter: h.courierAfter, replayedBlock: h.replayedBlock, rooms, records: records.map((r) => (r === null ? null : identity(r))), signed })}`);
       expect({ reserved: records.flatMap((r) => (r === null ? [] : [r.orderHash])), signed }).toEqual({ reserved: h.stopped.map((q) => q.orderHash), signed: [] });
 
@@ -431,11 +436,14 @@ describe('a stopped quote is released only on a courier block seen after its sto
       premise('the stopped quotes carry a courier block above the held header', pageBlocks.every((b) => b !== null && b > h.held), pageBlocks);
       mr.holdNodeAt(null);
       await mr.rig.mine(1);
+      const arrivedPast = mr.courier.arrived.length;
       await h.w.pass('the header past that block');
       premise('the header has reached the courier block the stopped quotes carry', pageBlocks.every((b) => b !== null && h.maker.memory.lastHeader >= b), { header: h.maker.memory.lastHeader, pageBlocks });
       const replaced = signedOnLine(h.w, ['the header past that block'], h.stopped[0] as StoredReservation);
       console.log(`# A, the header past that block: ${text({ records: h.stopped.map((q) => recordOf(h.maker, q.orderHash) ?? null), replaced })}`);
       expect({ reserved: h.stopped.filter((q) => recordOf(h.maker, q.orderHash) !== undefined).map((q) => q.orderHash), sides: replaced.map((s) => [s.positionType, s.riskAmount]).sort((a, b) => Number(a[0]) - Number(b[0])) }).toEqual({ reserved: [], sides: h.stopped.map((q) => [q.positionType, q.riskAmount]) });
+      expect(postedOnLine).toBe(0);
+      expect(postsArrived(mr, arrivedPast, { gameId, scorer, lineTicks })).toBeGreaterThan(0);
     });
   });
 

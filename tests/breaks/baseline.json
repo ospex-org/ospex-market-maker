@@ -12,7 +12,7 @@
 {"id": "N1-12", "class": "red"},
 {"id": "N1-13", "class": "red"},
 {"id": "N1-14", "class": "red"},
-{"id": "N1-15", "class": "not-run"},
+{"id": "N1-15", "class": "survived"},
 {"id": "N2-1", "class": "red"},
 {"id": "N2-2", "class": "red"},
 {"id": "N2-3", "class": "red-elsewhere", "first": {"file": "tests/rig/two.rig.ts", "test": "never two numbers up at once > the maker killed between the stops’ answer and its posts, which never reach the courier: the next start sends its stops first; the line waits while those two posts have no known answer, and once they expire the new line goes up, one quote a side", "error": "AssertionError", "frames": ["tests/rig/two.rig.ts:296"]}},

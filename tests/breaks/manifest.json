@@ -372,7 +372,28 @@
   },
   {
    "id": "N1-15",
-   "notRun": "No case holds its fixture yet: the read phase's liveness over a 70,000-row read, through the built program."
+   "config": "rig",
+   "tests": [
+    "tests/rig/cli.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/budget.ts",
+     "beforeSha256": "bd5f30b85d92c6d51243ab9f1f4c43ac72b5d5a7fc7aa269db0194140968000b",
+     "afterSha256": "a7ef1115c0649e3600e7a788b1317271dd2746090bd87293441384aa29e8dba1"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/cli.rig.ts",
+     "test": "the built v3 run: an open list of 70,000 rows > each request of the open list answered in nine seconds: the read ends at its budget and the next pass begins; nothing is signed or posted until the next whole read",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/cli.rig.ts:595"
+     ]
+    }
+   ]
   },
   {
    "id": "N2-1",
@@ -1241,7 +1262,7 @@
      ]
     }
    ],
-   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+   "note": "It runs on its in-process case. The command-line case exists in tests/rig/cli.rig.ts; this row's credited witness remains the in-process case."
   },
   {
    "id": "N6-12",
@@ -1275,7 +1296,7 @@
      ]
     }
    ],
-   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+   "note": "It runs on its in-process case. The command-line case exists in tests/rig/cli.rig.ts; this row's credited witness remains the in-process case."
   },
   {
    "id": "N6-13",
@@ -1301,7 +1322,7 @@
      ]
     }
    ],
-   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+   "note": "It runs on its in-process case. The command-line case exists in tests/rig/cli.rig.ts; this row's credited witness remains the in-process case."
   },
   {
    "id": "N6-14",
@@ -1333,7 +1354,7 @@
      ]
     }
    ],
-   "note": "It runs on its in-process case. Its witness through the attended command, run from the command line, waits for a case."
+   "note": "It runs on its in-process case. The command-line case exists in tests/rig/cli.rig.ts; this row's credited witness remains the in-process case."
   },
   {
    "id": "N7-1",

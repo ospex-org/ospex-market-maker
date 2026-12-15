@@ -481,3 +481,30 @@ export function viewAnsweredAt(c: RpcCall, data: Hex, blockHash: string, result:
   const at = c.params[1] as { blockHash?: unknown } | undefined;
   return callData(c) === data.toLowerCase() && typeof at?.blockHash === 'string' && at.blockHash.toLowerCase() === blockHash.toLowerCase() ? { result } : undefined;
 }
+
+/** Where a count of posts looks: each part given narrows it, and with none given it takes every post. */
+export interface PostScope {
+  gameId?: bigint | undefined;
+  side?: 0 | 1 | undefined;
+  scorer?: string | undefined;
+  lineTicks?: number | undefined;
+}
+
+/**
+ * The posts of quotes in `scope` among the courier's arrivals from the one numbered `from` on, each counted where it
+ * arrived, before any hold, block, answer or forward.
+ */
+export function postsArrived(mr: MakerRig, from: number, scope: PostScope = {}): number {
+  const { gameId, side, scorer, lineTicks } = scope;
+  return mr.courier.arrived.slice(from).filter((a) => {
+    const order = (a.body as { order?: { gameId?: unknown; positionType?: unknown; scorer?: unknown; lineTicks?: unknown } } | null)?.order;
+    return (
+      a.method === 'POST' &&
+      a.path === ORDERS_PATH &&
+      (gameId === undefined || String(order?.gameId) === gameId.toString()) &&
+      (side === undefined || Number(order?.positionType) === side) &&
+      (scorer === undefined || String(order?.scorer).toLowerCase() === scorer.toLowerCase()) &&
+      (lineTicks === undefined || Number(order?.lineTicks) === lineTicks)
+    );
+  }).length;
+}

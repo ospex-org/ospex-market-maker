@@ -1,12 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KeystoreSigner } from '@ospex/sdk/signers/keystore';
-import { bytesToHex, type Address } from 'viem';
+import { bytesToHex, isHex, type Address, type Hex } from 'viem';
 
 import { PASSPHRASE_ENV } from '../../src/cli/v3/passphrase.js';
 import { readMonth, utcDay } from '../../src/records/index.js';
@@ -58,6 +58,34 @@ const LOOPBACK = '127.0.0.1';
 /** A passphrase that says by its form that it guards nothing. */
 const MADE_UP_PASSPHRASE = 'made-up-rig-passphrase-guards-nothing';
 
+/** The file in a child's own folder where its signing watch writes each transaction it signed, one a line. */
+const SIGNED_FILE = 'signed-transactions';
+
+/** The end of a build's signing watch's name: the watch is beside the build's output folder, never in it. */
+const WATCH_SUFFIX = '-signing-watch.mjs';
+
+/** The name, in the watch's URL, of the file the watch writes to. */
+const WATCH_INTO = 'signed';
+
+/**
+ * The signing watch: a module of the tests' own that a `cancel-held` child imports first. It wraps the keystore
+ * signer's own `signTransaction`, the method the hand step's signer calls: each call goes to it unchanged, and the
+ * transaction it returns is written to the file the watch's URL names, then returned. It replaces no unlock, no check
+ * and no signing.
+ */
+const WATCH_SOURCE = [
+  "import { appendFileSync } from 'node:fs';",
+  "import { KeystoreSigner } from '@ospex/sdk/signers/keystore';",
+  `const into = new URL(import.meta.url).searchParams.get('${WATCH_INTO}');`,
+  "if (into === null) throw new Error('the signing watch was named without its file');",
+  'const sign = KeystoreSigner.prototype.signTransaction;',
+  'KeystoreSigner.prototype.signTransaction = async function signTransaction(tx) {',
+  '  const raw = await sign.call(this, tx);',
+  "  appendFileSync(into, raw + '\\n');",
+  '  return raw;',
+  '};',
+];
+
 const ON_WINDOWS = process.platform === 'win32';
 
 /** The Windows variable that names the system folder: a Windows process needs it for its network and its shell. */
@@ -71,11 +99,12 @@ const STOP_TREE = [
   'Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue',
 ].join('; ');
 
-/** The program built afresh from the tree: its output folder, its entry, and its read worker. */
+/** The program built afresh from the tree: its output folder, its entry, its read worker, and the signing watch beside them. */
 export interface Built {
   out: string;
   entry: string;
   worker: string;
+  watch: string;
 }
 
 /** How a child process ended: its exit code or signal, and whether a stop of the test's own ended it. */
@@ -210,7 +239,7 @@ export async function buildTree(): Promise<Built> {
   }, COMPILE_MS);
   const end = await ended(child, () => (cut ? 'watchdog' : null));
   clearTimeout(timer);
-  const built = { out, entry: join(out, ...ENTRY), worker: join(out, ...READ_WORKER) };
+  const built = { out, entry: join(out, ...ENTRY), worker: join(out, ...READ_WORKER), watch: `${out}${WATCH_SUFFIX}` };
   const faults = [
     ...(end.code === 0 && end.stopped === null ? [] : [`the compiler ended with ${end.stopped ?? `exit ${end.code} signal ${end.signal}`}`]),
     ...(DIAGNOSTIC.test(text) ? ['the compiler printed a diagnostic'] : []),
@@ -220,11 +249,13 @@ export async function buildTree(): Promise<Built> {
     removeBuilt(built);
     throw new Error(`the tree did not build cleanly: ${faults.join('; ')}\n${text}`);
   }
+  writeFileSync(built.watch, `${WATCH_SOURCE.join('\n')}\n`, { flag: 'wx' });
   return built;
 }
 
 export function removeBuilt(built: Built): void {
   rmSync(built.out, { recursive: true, force: true });
+  rmSync(built.watch, { force: true });
 }
 
 /** A child's own folders, fresh, under the machine's temporary folder. */
@@ -242,10 +273,12 @@ export function childEnvironment(place: Place): Record<string, string> {
 
 /**
  * The built program started as a person starts it, `node <entry> <args>`, by this Node's own executable, in the
- * child's working folder with only `childEnvironment`. Past `limitMs` the watchdog stops its whole process tree.
+ * child's working folder with only `childEnvironment`. Given a watch's URL, the child imports it first: `node --import
+ * <watch> <entry> <args>`. Past `limitMs` the watchdog stops its whole process tree.
  */
-export function startChild(built: Built, args: readonly string[], place: Place, limitMs: number): Child {
-  const child = launch(process.execPath, [built.entry, ...args], place.work, childEnvironment(place));
+export function startChild(built: Built, args: readonly string[], place: Place, limitMs: number, watch?: string): Child {
+  const first = watch === undefined ? [] : ['--import', watch];
+  const child = launch(process.execPath, [...first, built.entry, ...args], place.work, childEnvironment(place));
   if (child.pid === undefined) throw new Error(`the built program did not start: ${built.entry}`);
   const pid = child.pid;
   let out = '';
@@ -283,6 +316,20 @@ export function startChild(built: Built, args: readonly string[], place: Place, 
       return ending;
     },
   };
+}
+
+/** The build's signing watch for one child, as the child's command line names it: its URL, carrying the child's own file. */
+export function watchSigning(built: Built, place: Place): string {
+  const url = pathToFileURL(built.watch);
+  url.searchParams.set(WATCH_INTO, join(place.root, SIGNED_FILE));
+  return url.href;
+}
+
+/** The transactions a child signed, as its signing watch wrote them in the child's folder: none when it signed none. */
+export function signedIn(place: Place): Hex[] {
+  const path = join(place.root, SIGNED_FILE);
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8').split('\n').flatMap((line) => (isHex(line) ? [line] : []));
 }
 
 /** An account of the rig with its own key: the rig's accounts are the local chain's published ones. */

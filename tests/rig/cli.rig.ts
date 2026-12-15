@@ -13,7 +13,7 @@ import { OPERATIONS_FOLDER, readOperation } from '../../src/hold/journal.js';
 import { READ_BUDGET_MS } from '../../src/loop/limits.js';
 import { utcDay } from '../../src/records/index.js';
 import { saveState, type MakerState } from '../../src/state/v3/index.js';
-import { buildTree, childEnvironment, childEvents, now, placeFor, removeBuilt, startChild, startRelay, TREE, writeKeyFile, writeSettings, type Built, type Child, type Exchange, type Place, type Relay, type RelayRules, type Verdict } from './built.js';
+import { buildTree, childEnvironment, childEvents, now, placeFor, removeBuilt, signedIn, startChild, startRelay, TREE, watchSigning, writeKeyFile, writeSettings, type Built, type Child, type Exchange, type Place, type Relay, type RelayRules, type Verdict } from './built.js';
 import { receiptOnceMined, setOf, type RawReceipt } from './chain.js';
 import { startRig, type Rig } from './courier.js';
 import { startMakerRig, type EventLine, type MakerRig } from './maker.js';
@@ -317,14 +317,14 @@ function refusalOf(run: HandRun): string | null {
   return REFUSED_LINE.exec(run.out)?.[1] ?? null;
 }
 
-/** One run of the built `cancel-held` on a settings file, in folders of its own. A run its watchdog stopped fails the set-up. */
-async function handRun(settings: string): Promise<HandRun> {
+/** One run of the built `cancel-held` on a settings file, in folders of its own, with its signing watch. A run its watchdog stopped fails the set-up. */
+async function handRun(settings: string): Promise<WatchedRun> {
   const place = placeFor('hand');
   try {
-    const child = startChild(program(), ['v3', 'cancel-held', '-c', settings], place, HAND_LIMIT_MS);
+    const child = startChild(program(), ['v3', 'cancel-held', '-c', settings], place, HAND_LIMIT_MS, watchSigning(program(), place));
     const end = await child.ended;
     if (end.stopped !== null) throw new Error(`cancel-held was stopped by the ${end.stopped}: ${child.stderr()}`);
-    return { code: end.code, out: child.stdout(), err: child.stderr() };
+    return { code: end.code, out: child.stdout(), err: child.stderr(), signed: signedIn(place) };
   } finally {
     rmSync(place.root, { recursive: true, force: true });
   }
@@ -345,8 +345,8 @@ async function startRunning(prefix: string, limitMs: number): Promise<RunningMak
   const mr = await startMakerRig(prefix);
   const opened: { relay?: Relay; place?: Place } = {};
   try {
-    const list = new OpenList(mr.node.url, mr.rig.addresses.games);
-    const relay = await startRelay(mr.node.url, { arrive: (x) => list.arrive(x), local: (c) => list.local(c) });
+    const list = new OpenList(mr.rig.url, mr.rig.addresses.games);
+    const relay = await startRelay(mr.rig.url, { arrive: (x) => list.arrive(x), local: async (c) => (await list.local(c)) ?? (await finalIsLatest(mr.rig, c)) });
     opened.relay = relay;
     const place = placeFor(prefix);
     opened.place = place;
@@ -443,11 +443,11 @@ function madeRead(r: RunningMaker): number {
   return records(r).filter((e) => e.kind === 'gameRefused' && typeof e.gameId === 'string' && BigInt(e.gameId) >= MADE_BASE).length;
 }
 
-/** The first pass to begin after a time of the relay's clock, waited for until `withinMs` after that time; undefined if none began. */
+/** The first pass to begin after a time of the relay's clock, waited for until `withinMs` after that time; undefined if none began while the child ran. A child that ended with none begun fails the set-up: never the liveness a case asserts. */
 async function passAfter(r: RunningMaker, after: number, withinMs: number): Promise<Exchange | undefined> {
   const find = (): Exchange | undefined => r.relay.exchanges.find((x) => x.at > after && isPassStart(x));
-  await until(() => find() !== undefined, after + withinMs - now());
-  return find();
+  await until(() => find() !== undefined || !r.child.running(), after + withinMs - now());
+  return find() ?? (r.child.running() ? undefined : childGone(r));
 }
 
 /** The first pass to begin after a time, for a step of a case's set-up: none fails the set-up. */
@@ -621,6 +621,24 @@ const isFacts = (c: RpcCall): boolean => c.method === 'eth_estimateGas';
 /** A raw transaction in the fee-market envelope, the one the hand step signs. */
 const isFeeMarket = (raw: Hex): raw is `0x02${string}` => raw.startsWith('0x02');
 
+/** A child that ended before the pass a case waits for, stopped by its watchdog or of itself: the case's set-up fails, naming what it printed. */
+function childGone(r: RunningMaker): never {
+  throw new Error(`the child ended before a pass began: ${r.child.stderr().slice(-STORY_OUTPUT)}`);
+}
+
+/** One run of the built `cancel-held` and each transaction it signed, as its signing watch saw it. */
+interface WatchedRun extends HandRun {
+  signed: Hex[];
+}
+
+/**
+ * The answer to `finalized` that the maker rig's own node gives while its finality lag is the default 0: the rig's
+ * latest block. The test's relay goes straight to the rig's chain, past that node, and answers `finalized` itself.
+ */
+async function finalIsLatest(rig: Rig, c: RpcCall): Promise<unknown> {
+  return isFinalized(c) ? rig.rpc('eth_getBlockByNumber', ['latest', false]) : undefined;
+}
+
 /** A hold's own folder: its state folder, holding the state written, and its settings. */
 interface HoldCase {
   root: string;
@@ -690,11 +708,17 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     };
   }
 
+  /** A raw transaction in the hand step's envelope, and the account that signed it; the case fails without one. */
+  async function signedBy(raw: Hex | undefined): Promise<{ raw: Hex; by: Address }> {
+    if (raw === undefined || !isFeeMarket(raw)) throw new Error(`no fee-market raw transaction: ${String(raw)}`);
+    return { raw, by: getAddress(await recoverTransactionAddress({ serializedTransaction: raw })) };
+  }
+
   /** The raw transaction is the recorded hash, signed by the account, and mined with success: its receipt. */
   async function minedAs(tx: Hex, raw: Hex | undefined): Promise<RawReceipt> {
-    if (raw === undefined || !isFeeMarket(raw)) throw new Error(`no fee-market raw transaction for ${tx}: ${String(raw)}`);
-    expect(keccak256(raw)).toBe(tx);
-    expect(getAddress(await recoverTransactionAddress({ serializedTransaction: raw }))).toBe(account);
+    const signed = await signedBy(raw);
+    expect(keccak256(signed.raw)).toBe(tx);
+    expect(signed.by).toBe(account);
     const receipt = await receiptOnceMined(rig, tx);
     expect([receipt.transactionHash, receipt.status]).toEqual([tx, '0x1']);
     return receipt;
@@ -710,8 +734,9 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
   async function passedOver(holdId: string): Promise<HoldCase> {
     const c = holdCase(holdId);
     await finalAt('latest');
-    const first = sentOf(await handRun(c.settings));
-    if (first?.answer !== 'accepted') throw new Error(`the first operation of ${holdId} was not sent`);
+    const run = await handRun(c.settings);
+    const first = sentOf(run);
+    if (run.code !== 0 || first?.answer !== 'accepted') throw new Error(`the first operation of ${holdId} was not sent: ${run.out}${run.err}`);
     await receiptOnceMined(rig, first.tx);
     await moveVersion();
     await finalAt('latest');
@@ -733,12 +758,13 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     if (sent === null) return;
     expect(readOperation(c.state, HOLD_A)).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
     const sends = sendsSince(from);
-    expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1]);
-    const receipt = await minedAs(sent.tx, sends.raws[0]);
+    expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 1]);
+    expect(sends.raws).toEqual(run.signed);
+    const receipt = await minedAs(sent.tx, run.signed[0]);
     await rig.mine(Number(PAST_FINAL));
     await finalAt(BigInt(receipt.blockNumber) + PAST_FINAL);
     const again = await handRun(c.settings);
-    expect([again.code, refusalOf(again)]).toEqual([1, 'released']);
+    expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'released', 0]);
     expect(sendsSince(from).raws).toHaveLength(1);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
@@ -764,13 +790,17 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     relay.rules = rules();
     expect(arrived).toBeGreaterThanOrEqual(2);
     expect(journalThen).toMatchObject({ kind: 'recorded', n: 1 });
-    expect(runs.map((run) => sentOf(run)?.answer ?? refusalOf(run)).sort()).toEqual(['accepted', 'claimTaken']);
+    expect(runs.map((run) => [sentOf(run)?.answer ?? refusalOf(run), run.code, run.signed.length]).sort()).toEqual([
+      ['accepted', 0, 1],
+      ['claimTaken', 1, 0],
+    ]);
     const sent = runs.map(sentOf).find((s) => s !== null);
     expect(sent?.n).toBe(2);
     if (sent === undefined || sent === null) return;
     expect(readOperation(c.state, HOLD_B)).toMatchObject({ kind: 'recorded', n: 2, txHash: sent.tx });
     const sends = sendsSince(from);
     expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1]);
+    expect(sends.raws).toEqual(runs.flatMap((run) => run.signed));
     await minedAs(sent.tx, sends.raws[0]);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
@@ -788,7 +818,7 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     const from = relay.exchanges.length;
     const run = await handRun(c.settings);
     relay.rules = rules();
-    expect([run.code, refusalOf(run)]).toEqual([1, 'holdChanged']);
+    expect([run.code, refusalOf(run), run.signed.length]).toEqual([1, 'holdChanged', 0]);
     expect(readOperation(c.state, HOLD_C)).toMatchObject({ kind: 'claimed', n: 2 });
     const sends = sendsSince(from);
     expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([0, 0, 0]);
@@ -814,12 +844,13 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     if (sent === null) return;
     expect(atSend).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
     expect(readOperation(c.state, HOLD_D)).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
-    const receipt = await minedAs(sent.tx, sendsSince(from).raws[0]);
+    const receipt = await minedAs(sent.tx, run.signed[0]);
     await finalAt(BigInt(receipt.blockNumber) - 1n);
     const again = await handRun(c.settings);
-    expect([again.code, refusalOf(again)]).toEqual([1, 'operationOpen']);
+    expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'operationOpen', 0]);
     const sends = sendsSince(from);
-    expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1]);
+    expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 1]);
+    expect(sends.raws).toEqual(run.signed);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
 
@@ -840,11 +871,12 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
       expect(readOperation(c.state, holdId)).toMatchObject({ kind: 'recorded', n: 1, txHash: sent.tx });
       const before = journalBytes(c.state);
       const again = await handRun(c.settings);
-      expect([again.code, refusalOf(again)]).toEqual([1, 'operationOpen']);
+      expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'operationOpen', 0]);
       expect(journalBytes(c.state)).toEqual(before);
       expect(await rig.rpc('eth_getTransactionByHash', [sent.tx])).toBeNull();
       const sends = sendsSince(from);
-      expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 0]);
+      expect([run.signed.length, sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 1, 1, 0]);
+      expect(sends.raws).toEqual(run.signed);
       const raw = sends.raws[0];
       expect(raw === undefined ? null : keccak256(raw)).toBe(sent.tx);
       expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
@@ -872,10 +904,11 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
       rmSync(operations);
       renameSync(aside, operations);
     }
-    expect([run.code, refusalOf(run)]).toEqual([1, 'recordFailed']);
+    expect([run.code, refusalOf(run), run.signed.length]).toEqual([1, 'recordFailed', 1]);
+    expect((await signedBy(run.signed[0])).by).toBe(account);
     expect(readOperation(c.state, HOLD_G)).toMatchObject({ kind: 'claimed', n: 1 });
     const again = await handRun(c.settings);
-    expect([again.code, refusalOf(again)]).toEqual([1, 'operationOpen']);
+    expect([again.code, refusalOf(again), again.signed.length]).toEqual([1, 'operationOpen', 0]);
     const sends = sendsSince(from);
     expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 0, 0]);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);

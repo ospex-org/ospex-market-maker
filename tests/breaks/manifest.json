@@ -2088,6 +2088,31 @@
      ]
     }
    ]
+  },
+  {
+   "id": "N2-6",
+   "config": "rig",
+   "tests": [
+    "tests/rig/two.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "24b7536932c5de2a75bf0a1842e30c4147cb092f45915307d99eb88094e23a72",
+     "afterSha256": "35ea124c57bec1d94cec9de6799e5ac9f9ddde0aac913fcc2182b78abda7da7f"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/two.rig.ts",
+     "test": "a move's stops awaited before anything is signed, on a rig of its own > a move's stop held at the courier while a second game is free to quote: until the stop has its answer the pass signs nothing and posts nothing, on either game; once it is answered, both old quotes are stopped and counted, and then both games' quotes are signed and posted",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/two.rig.ts:531"
+     ]
+    }
+   ]
   }
  ]
 }

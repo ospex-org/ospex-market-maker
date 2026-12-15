@@ -462,3 +462,88 @@ describe("the start's stops after a move whose posts the courier never received,
     expect(maker.state().reservations.filter((s) => s.gameId === game.gameId && never.includes(s.orderHash.toLowerCase())).map((s) => s.state)).toEqual(['unresolved', 'unresolved']);
   });
 });
+
+describe("a move's stops awaited before anything is signed, on a rig of its own", () => {
+  const RIG = 'mm_two_stops_wait';
+  const POST = 'POST';
+  const STOPS_PATH = '/v1/stops';
+  const HELD = 'hold';
+  const COMPLETE = 'complete';
+  const STOP_ANSWERED = 200;
+  const STOPPED = 'stopped';
+  const STOP_ANSWER = 'stopAnswer';
+  const QUOTE_SIGNED = 'quoteSigned';
+  const BOTH_SIDES = [0, 1];
+
+  beforeAll(async () => {
+    await mr.close();
+    mr = await startMakerRig(RIG);
+    maker = await openReleased(mr);
+  });
+
+  it("a move's stop held at the courier while a second game is free to quote: until the stop has its answer the pass signs nothing and posts nothing, on either game; once it is answered, both old quotes are stopped and counted, and then both games' quotes are signed and posted", async () => {
+    const { REQUEST_TIMEOUT_MS } = await import('../../src/loop/limits.js');
+    const { game, old } = await quotedGame();
+    const other = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await mr.serve(game.key, { spread: MOVED });
+    expect(mr.courier.holding).toBe(0);
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let orderPosts = 0;
+    const own = mr.courier.beforeForward;
+    mr.courier.beforeForward = async (method, path) => {
+      if (method === POST && path === POST_PATH) orderPosts += 1;
+    };
+    const from = mr.courier.seen.length;
+    const at = mr.events(maker).length;
+    mr.courier.once(POST, STOPS_PATH, { hold });
+    const startedMs = Date.now();
+    const passing = maker.pass();
+    const pass = { settled: false };
+    void passing.then(
+      () => {
+        pass.settled = true;
+      },
+      () => {
+        pass.settled = true;
+      },
+    );
+    try {
+      let turns = 0;
+      while (mr.courier.holding === 0 && !pass.settled) {
+        turns += 1;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      const lines = eventsSince(at);
+      const held = {
+        holding: mr.courier.holding,
+        settled: pass.settled,
+        elapsedMs: Date.now() - startedMs,
+        turns,
+        stopAnswers: lines.filter((e) => e.kind === STOP_ANSWER).length,
+        signed: lines.filter((e) => e.kind === QUOTE_SIGNED).length,
+        posts: orderPosts,
+      };
+      console.log(`# while the move's stop is held: ${JSON.stringify(held)}`);
+      if (held.holding === 0 || held.settled || held.stopAnswers !== 0 || held.elapsedMs >= REQUEST_TIMEOUT_MS) throw new Error(`the move's stop is not held unanswered at the courier: ${JSON.stringify(held)}`);
+      expect({ signed: held.signed, posts: held.posts }).toEqual({ signed: 0, posts: 0 });
+      release();
+      const report = await passing;
+      const after = eventsSince(at);
+      expect(report).toMatchObject({ kind: COMPLETE, stopped: old.length });
+      expect(after.filter((e) => e.kind === STOP_ANSWER).map((e) => `${String(e.hash).toLowerCase()} ${String(e.status)}`).sort()).toEqual(old.map((h) => `${h.toLowerCase()} ${STOPPED}`).sort());
+      for (const h of old) expect(await mr.record(h)).toMatchObject({ ended: STOPPED });
+      expect(after.map((e) => e.kind).filter((kind) => kind === STOP_ANSWER || kind === QUOTE_SIGNED)).toEqual([...old.map(() => STOP_ANSWER), ...Array.from({ length: POSTS_A_PASS }, () => QUOTE_SIGNED)]);
+      expect(stopsAndPosts(from)).toEqual([`${POST} ${STOPS_PATH} ${STOP_ANSWERED} ${HELD}`, ...Array.from({ length: POSTS_A_PASS }, () => `${POST} ${POST_PATH} ${ADMITTED}`)]);
+      expect(orderPosts).toBe(POSTS_A_PASS);
+      expect(signedOn(after, other, BOTH_SIDES)).toHaveLength(BOTH_SIDES.length);
+      expect(postsOn(from, other, BOTH_SIDES)).toEqual(BOTH_SIDES.map(() => ADMITTED));
+    } finally {
+      release();
+      await passing.catch(() => undefined);
+      mr.courier.beforeForward = own;
+    }
+  });
+});

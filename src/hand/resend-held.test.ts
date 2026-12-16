@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { BettingSet, BlockRef, HandStepAnswer, StepTransaction } from '../chain/index.js';
 import { claimOperation, KEPT_FORMAT, operationsFolder, readOperation, recordTransaction, type FlushAnswer } from '../hold/journal.js';
 import type { HoldCut } from '../hold/release.js';
-import { readDay, utcDay } from '../records/index.js';
+import { readMonth, utcDay } from '../records/index.js';
 import { loadState, saveState, type MakerState } from '../state/v3/index.js';
 import { cancelAllInput } from './build.js';
 import type { HoldRead } from './cancel-held.js';
@@ -144,9 +144,12 @@ function seen(a: ReplayAnswer): { kind: string; reason: string; txHash: Hex | nu
   return a.kind === 'sent' ? { kind: a.kind, reason: a.broadcast, txHash: a.txHash } : { kind: a.kind, reason: a.reason, txHash: a.txHash };
 }
 
-/** The refused replays today's event log in a state folder records, by hash and reason. */
+/** The length of a UTC month's name, YYYY-MM. */
+const MONTH_LENGTH = 7;
+
+/** The refused replays this month's event log in a state folder records, by hash and reason. */
 function refusalLines(folder: string): { txHash: unknown; reason: unknown }[] {
-  return readDay(folder, utcDay(new Date())).flatMap((line) => (line.kind === 'event' && line.event.kind === 'holdOperationRead' && line.event['tag'] === REPLAY_REFUSED ? [{ txHash: line.event['txHash'], reason: line.event['reason'] }] : []));
+  return readMonth(folder, utcDay(new Date()).slice(0, MONTH_LENGTH)).lines.flatMap((line) => (line.kind === 'event' && line.event.kind === 'holdOperationRead' && line.event['tag'] === REPLAY_REFUSED ? [{ txHash: line.event['txHash'], reason: line.event['reason'] }] : []));
 }
 
 /** The files under a folder, outside the journal's, whose text holds the given bytes, by their paths in it, so that a failure prints names alone. */

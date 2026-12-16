@@ -2156,7 +2156,7 @@
      "test": "the replay: each refusal sends nothing > a transaction the node holds as pending: refused, nothing sent",
      "error": "AssertionError",
      "frames": [
-      "src/hand/resend-held.test.ts:257"
+      "src/hand/resend-held.test.ts:260"
      ]
     }
    ]
@@ -2181,7 +2181,7 @@
      "test": "the replay: the kept bytes bound to the operation before the send > signed by another published account, their hash right: refused as unbound, nothing sent",
      "error": "AssertionError",
      "frames": [
-      "src/hand/resend-held.test.ts:338"
+      "src/hand/resend-held.test.ts:341"
      ]
     }
    ]

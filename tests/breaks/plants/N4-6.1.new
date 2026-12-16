@@ -1,0 +1,3 @@
+      tally.answers.push(money);
+      if (money.kind !== 'heldByBalance') episodes.released('balance', 'account', { balance: r.cut.balance });
+      if (money.kind === 'fits') episodes.released('allowance', 'account', { allowance: r.cut.allowance });

@@ -27,9 +27,10 @@ const stdout = { write: (s: string): boolean => process.stdout.write(s) };
 
 /**
  * The v3 commands, under `v3` while v2's `run`, `status` and `summary` keep the top level: `run`, `status`,
- * `summary --month` and `cancel-held`. Each reads the v3 settings file named by `--config`. The live wiring of `run`
- * and `cancel-held`, a keystore and a network, is loaded inside their actions: a command refused at its arguments,
- * a hash given to `cancel-held` among them, loads none of it. `cancel-held` takes no argument.
+ * `summary --month`, `cancel-held` and `resend-held`. Each reads the v3 settings file named by `--config`. The live
+ * wiring of `run`, `cancel-held` and `resend-held`, a keystore or a network, is loaded inside their actions: a command
+ * refused at its arguments, a hash given to `cancel-held` or `resend-held` among them, loads none of it. Neither
+ * `cancel-held` nor `resend-held` takes an argument, and `resend-held` opens no keystore.
  */
 export function v3Commands(): Command {
   const v3 = new Command('v3').description('The v3 maker: its loop, its state, its month, and the hand step that ends a hold.');
@@ -88,6 +89,17 @@ export function v3Commands(): Command {
       const answer = await cancelHeldLive(opts.config).catch((e: unknown) => fail('cancel-held', e));
       stdout.write(`${handLine(answer)}\n`);
       process.exit(handExitCode(answer));
+    });
+
+  v3.command('resend-held')
+    .description("Send the held operation's kept transaction again.")
+    .requiredOption('-c, --config <path>', 'the v3 settings file')
+    .allowExcessArguments(false)
+    .action(async (opts: { config: string }) => {
+      const { replayExitCode, replayLine, resendHeldLive } = await import('./resend-held.js');
+      const answer = await resendHeldLive(opts.config).catch((e: unknown) => fail('resend-held', e));
+      stdout.write(`${replayLine(answer)}\n`);
+      process.exit(replayExitCode(answer));
     });
 
   return v3;

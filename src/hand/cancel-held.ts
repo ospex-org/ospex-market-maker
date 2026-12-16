@@ -1,4 +1,4 @@
-import { getAddress, keccak256, type Address, type Hex } from 'viem';
+import { getAddress, isHex, keccak256, type Address, type Hex } from 'viem';
 
 import { readCut, type BettingSet, type ChainNode } from '../chain/index.js';
 import { claimOperation, readOperation, recordTransaction } from '../hold/journal.js';
@@ -30,7 +30,7 @@ export async function readHoldCut(node: ChainNode, set: BettingSet, account: Add
 export interface HandTransport {
   readHold(txHash: Hex | null): Promise<HoldRead>;
   sendFacts(account: Address): Promise<{ kind: 'facts'; facts: SendFacts } | { kind: 'incomplete'; detail: string }>;
-  /** Sends one signed transaction once; its answer is the node's, and none is sent again. */
+  /** Sends one signed transaction once, with no retry; its answer is the node's. Only `resend-held`, run by hand, sends its kept bytes again. */
   broadcast(raw: Hex): Promise<{ kind: 'accepted' } | { kind: 'refused'; detail: string } | { kind: 'unknown'; detail: string }>;
 }
 
@@ -50,7 +50,7 @@ export interface HandDeps {
 }
 
 /** Why the hand step sent nothing. */
-export type HandRefusal = 'noState' | 'otherAccount' | 'noHold' | 'released' | 'operationOpen' | 'cutIncomplete' | 'claimTaken' | 'claimFailed' | 'holdChanged' | 'buildIncomplete' | 'recordFailed';
+export type HandRefusal = 'noState' | 'otherAccount' | 'noHold' | 'released' | 'operationOpen' | 'cutIncomplete' | 'claimTaken' | 'claimFailed' | 'holdChanged' | 'buildIncomplete' | 'recordFailed' | 'signedNotHex';
 
 export type HandAnswer =
   | { kind: 'sent'; holdId: string; n: number; txHash: Hex; broadcast: 'accepted' | 'refused' | 'unknown'; detail: string | null }
@@ -99,6 +99,7 @@ export async function cancelHeld(deps: HandDeps): Promise<HandAnswer> {
   const facts = await transport.sendFacts(account);
   if (facts.kind === 'incomplete') return refuse('buildIncomplete', hold.id, n, facts.detail);
   const raw = await signer.signTransaction(buildCancelAll(set, account, facts.facts));
+  if (!isHex(raw, { strict: true })) return refuse('signedNotHex', hold.id, n, 'the signer answered with text that is not hex; nothing is recorded or sent');
   const txHash = keccak256(raw);
   const recorded = record(stateDir, hold.id, n, txHash, raw);
   if (recorded.kind !== 'made') return refuse('recordFailed', hold.id, n, recorded.kind === 'taken' ? `operation ${n}'s transaction is already recorded` : `${recorded.detail} (${recorded.code ?? 'no code'})`);

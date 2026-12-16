@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { BettingSet, ChainNode } from '../../src/chain/index.js';
 import { cancelHeld, readHoldCut, type HandTransport } from '../../src/hand/cancel-held.js';
+import { refusalRecord, resendHeld } from '../../src/hand/resend-held.js';
 import { chainTransport } from '../../src/hand/transport.js';
 import { readOperation } from '../../src/hold/journal.js';
 import { judgeHold } from '../../src/hold/release.js';
@@ -26,6 +27,7 @@ const ANVIL_MNEMONIC = 'test test test test test test test test test test test j
 const MAKER_INDEX = 2;
 const HOLD_A = 'a1'.repeat(16);
 const HOLD_B = 'b2'.repeat(16);
+const HOLD_C = 'c3'.repeat(16);
 const PAST_FINAL = 3;
 
 let rig: Rig;
@@ -121,6 +123,45 @@ describe('the hand step on the local chain', () => {
       expect(readOperation(folder, HOLD_B)).toEqual(recorded);
     }
     expect(sendsReceived() - sendsBefore).toBe(0);
+    proxy.rules = {};
+  });
+
+  it('a broadcast dropped before the node, then the replay given the hold read and the broadcast alone: the kept bytes reach the node once, nothing is signed again, the journal stays, and once final the hold is released at operation 1; a replay then is refused', async () => {
+    const folder = heldFolder(HOLD_C);
+    const live = chainTransport(node, set, account);
+    const dropping: HandTransport = { ...live, broadcast: async () => ({ kind: 'unknown', detail: 'dropped by the test before the node' }) };
+    let signatures = 0;
+    const counted: HandSigner = {
+      address: signer.address,
+      signTransaction: async (tx) => {
+        signatures += 1;
+        return signer.signTransaction(tx);
+      },
+    };
+    const replay = () => resendHeld({ stateDir: folder, set, account, transport: { readHold: live.readHold, broadcast: live.broadcast }, recordRefusal: refusalRecord(folder) });
+    const head = await rawHeader(rig, 'latest');
+    await finalAt(head.number);
+    const sendsBefore = sendsReceived();
+    const first = await cancelHeld({ stateDir: folder, set, account, signer: counted, transport: dropping });
+    expect(first).toMatchObject({ kind: 'sent', holdId: HOLD_C, n: 1, broadcast: 'unknown' });
+    if (first.kind !== 'sent') return;
+    expect(await rig.rpc('eth_getTransactionByHash', [first.txHash])).toBeNull();
+    const recorded = readOperation(folder, HOLD_C);
+    expect(await replay()).toMatchObject({ kind: 'sent', holdId: HOLD_C, n: 1, txHash: first.txHash, broadcast: 'accepted' });
+    expect([sendsReceived() - sendsBefore, signatures]).toEqual([1, 1]);
+    expect(readOperation(folder, HOLD_C)).toEqual(recorded);
+    const receipt = await receiptOnceMined(rig, first.txHash);
+    expect(receipt.status).toBe('0x1');
+    const mined = BigInt(receipt.blockNumber);
+
+    await rig.mine(PAST_FINAL);
+    await finalAt(mined + BigInt(PAST_FINAL));
+    const read = await readHoldCut(node, set, account, first.txHash);
+    expect(read.kind).toBe('read');
+    if (read.kind !== 'read') return;
+    expect(judgeHold(HOLD_C, readOperation(folder, HOLD_C), read.facts, read.cut, set, account)).toMatchObject({ kind: 'released', n: 1, txHash: first.txHash, block: { number: mined } });
+    expect(await replay()).toMatchObject({ kind: 'refused', reason: 'released', n: 1, txHash: first.txHash });
+    expect([sendsReceived() - sendsBefore, signatures]).toEqual([1, 1]);
     proxy.rules = {};
   });
 });

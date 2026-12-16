@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -82,5 +82,38 @@ describe('the report command', () => {
     const { writer, read } = records();
     runReport(null, 'working', 'chain', writer);
     expect(read()).toEqual([]);
+  });
+});
+
+/** A report command of the test's own: it appends the kind and the line it is given to the file named, one JSON list a line. */
+const RECORD_REPORT = "require('node:fs').appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + '\\n')";
+
+/** An account made up for these cases, one digit repeated: it is no one's. */
+const MADE_UP_ACCOUNT = '0x1111111111111111111111111111111111111111';
+
+/** A report command that records into a file of its own, and each report it was given, read back in order as its kind and line. */
+function reports() {
+  const folder = mkdtempSync(join(tmpdir(), 'loop-reports-'));
+  folders.push(folder);
+  const file = join(folder, 'reports.txt');
+  const read = (): string[][] =>
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter((l) => l !== '')
+          .map((l): string[] => JSON.parse(l))
+      : [];
+  return { command: [node, '-e', RECORD_REPORT, file], read };
+}
+
+describe("the money holds' reports", () => {
+  it('report a balance hold as its line, with the numbers the money check held on', () => {
+    const { writer } = records();
+    const report = reports();
+    const episodes = new Episodes(writer, report.command, () => 0, { write: () => true });
+    episodes.held('balance', 'account', { need: '3250000', reserve: '1000000', balance: '2000001' }, { kind: 'heldByBalance', need: 3_250_000n, reserve: 1_000_000n, balance: 2_000_001n, account: MADE_UP_ACCOUNT });
+    expect(report.read()).toEqual([
+      ['held', 'balance: not signing new quotes. The wallet has 2.000001 USDC. Open quotes could take 3.25, and 1 is kept in reserve. Send 2.249999 USDC or more to 0x1111111111111111111111111111111111111111. Quoting resumes by itself.'],
+    ]);
   });
 });

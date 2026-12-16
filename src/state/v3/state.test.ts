@@ -229,14 +229,14 @@ describe('a fill’s line through the pass’s writer: its quote’s fair chance
     expect(marked).toEqual(read.map((f) => ({ at: NOW, kind: 'fillMarked', identity: fillIdentity(f), canonical: false, commonCut: (CURSOR - 1n).toString() })));
   });
 
-  it('a day file of the month before that the lookup cannot decompress: the read throws before the fill’s line is written and before the state is saved, as a refused write does; with the file moved aside, the same read records the fill once and the cursor moves', () => {
+  it('a day file of the month before that the lookup cannot read: the read throws before the fill’s line is written and before the state is saved, as a refused write does; with the file moved aside, the same read records the fill once and the cursor moves', () => {
     const { dir, deps } = rig();
     saveState(dir, emptyState());
     const f = fill(CURSOR, 0xa0, 1);
     const broken = join(dir, `${dayFileName('2026-11-30')}.gz`);
-    writeFileSync(broken, 'not gzip');
+    mkdirSync(broken);
     const port = () => fillLineWriter(writerAt(dir), [f], observed, new Date(NOW));
-    expect(() => recordFills(emptyState(), [f], CURSOR + 1n, { ...deps, writer: port() })).toThrow(/incorrect header check/);
+    expect(() => recordFills(emptyState(), [f], CURSOR + 1n, { ...deps, writer: port() })).toThrow(/EISDIR/);
     expect([logCensus(dir).size, restart(dir).state.cursor.next]).toEqual([0, CURSOR]);
     renameSync(broken, join(dir, 'moved-aside.gz'));
     const again = restart(dir);

@@ -1563,7 +1563,29 @@
   },
   {
    "id": "N8-4",
-   "notRun": "No fault site: a fill's line carries no fair chance, so the fair at signing cannot be labelled as the fair at the fill."
+   "note": "The quote's fair chance at signing written as the fair chance first observed at the fill: the fair at signing cannot be labelled as the fair at the fill.",
+   "config": "rig",
+   "tests": [
+    "tests/rig/fills.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/state/v3/index.ts",
+     "beforeSha256": "8ec247d3cf75ca7dbf4e3766130002ceb13b92d25da9b564b0e9b5c210907081",
+     "afterSha256": "94131a03fef217c5d6653812217a95ae86abe00e2828cc566950f080782867b8"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/fills.rig.ts",
+     "test": "nothing per tick; every fill recorded > a quote signed while the feed reads A, filled after the feed moved to B, seen by a pass, then the feed at C and a start from disk: the fill’s line holds the quote’s fair chance worked from A, and the reading first observed with its fair chance as B, never A in its place and never C",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/fills.rig.ts:349"
+     ]
+    }
+   ]
   },
   {
    "id": "N8-5",

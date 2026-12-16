@@ -162,12 +162,47 @@ function placeLine(day: string, raw: string): ReadLine {
   return { kind: 'event', day, event: { ...value, at, kind } };
 }
 
+/** Why a day file that is there gives no lines: its compressed form will not decompress. */
+const WILL_NOT_DECOMPRESS = 'will not decompress';
+
+/** A day file that is there but will not decompress: its day, and why in the library's words. */
+export interface DamagedDay {
+  day: string;
+  why: string;
+}
+
+/** A day file's lines, or the day named damaged where its compressed form will not decompress. */
+export type DayLines = { lines: ReadLine[] } | { damaged: DamagedDay };
+
+/** A damaged day that stops its reader, with the day and why in its message. */
+export class DayDamaged extends Error {
+  readonly damaged: DamagedDay;
+
+  constructor(damaged: DamagedDay) {
+    super(`${LABEL}: the day file of ${damaged.day} ${damaged.why}`);
+    this.name = 'DayDamaged';
+    this.damaged = damaged;
+  }
+}
+
 /**
  * Every line of a month's day files, `YYYY-MM`, in day order, read from either form: the compressed one where a day
  * has both, since it is written whole before the plain one is removed. Files whose names are not day files are
- * listed apart, never read as days.
+ * listed apart, never read as days. A day file that will not decompress throws `DayDamaged`, and an error of the file
+ * system throws as it is: `readMonthWithGaps` lists a damaged day instead.
  */
 export function readMonth(folder: string, month: string): { lines: ReadLine[]; otherFiles: string[] } {
+  const { lines, otherFiles, damagedDays } = readMonthWithGaps(folder, month);
+  const [first] = damagedDays;
+  if (first !== undefined) throw new DayDamaged(first);
+  return { lines, otherFiles };
+}
+
+/**
+ * The month as `readMonth` reads it, with each day file that will not decompress listed by its day and why, and none
+ * of its lines read. An error of the file system still throws.
+ */
+export function readMonthWithGaps(folder: string, month: string): { lines: ReadLine[]; otherFiles: string[]; damagedDays: DamagedDay[] } {
   const names = existsSync(folder) ? readdirSync(folder) : [];
   const days = new Map<string, { plain: boolean; compressed: boolean }>();
   const otherFiles: string[] = [];
@@ -185,28 +220,46 @@ export function readMonth(folder: string, month: string): { lines: ReadLine[]; o
     days.set(day, seen);
   }
   const lines: ReadLine[] = [];
+  const damagedDays: DamagedDay[] = [];
   for (const day of [...days.keys()].sort()) {
-    for (const line of linesOfDay(folder, day, days.get(day)?.compressed === true)) lines.push(line);
+    const read = linesOfDay(folder, day, days.get(day)?.compressed === true);
+    if ('damaged' in read) damagedDays.push(read.damaged);
+    else for (const line of read.lines) lines.push(line);
   }
-  return { lines, otherFiles: otherFiles.sort() };
+  return { lines, otherFiles: otherFiles.sort(), damagedDays };
 }
 
-/** Every line of one day file, in order, from its compressed form or from its plain one. */
-function linesOfDay(folder: string, day: string, compressed: boolean): ReadLine[] {
-  const path = join(folder, dayFileName(day));
-  const text = compressed ? gunzipSync(readFileSync(`${path}.gz`)).toString('utf8') : readFileSync(path, 'utf8');
-  return text
-    .split('\n')
-    .filter((raw) => raw !== '')
-    .map((raw) => placeLine(day, raw));
+/** A compressed day file's text, or why it will not decompress. */
+function gunzipped(bytes: Buffer): { text: string } | { why: string } {
+  try {
+    return { text: gunzipSync(bytes).toString('utf8') };
+  } catch (e) {
+    return { why: `${WILL_NOT_DECOMPRESS}: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 /**
- * Every line of one UTC day's file, `YYYY-MM-DD`, read as `readMonth` reads that day: the compressed form where the
- * day has one, and no line where it has neither.
+ * Every line of one day file, in order, from its compressed form or from its plain one; or the day damaged, where the
+ * compressed form will not decompress. The file is read whole first, so an error of the file system throws.
  */
-export function readDay(folder: string, day: string): ReadLine[] {
+function linesOfDay(folder: string, day: string, compressed: boolean): DayLines {
+  const path = join(folder, dayFileName(day));
+  const read = compressed ? gunzipped(readFileSync(`${path}.gz`)) : { text: readFileSync(path, 'utf8') };
+  if ('why' in read) return { damaged: { day, why: read.why } };
+  return {
+    lines: read.text
+      .split('\n')
+      .filter((raw) => raw !== '')
+      .map((raw) => placeLine(day, raw)),
+  };
+}
+
+/**
+ * One UTC day's file, `YYYY-MM-DD`, read as `readMonth` reads that day: the compressed form where the day has one, and
+ * no line where it has neither; or the day damaged, where its compressed form will not decompress.
+ */
+export function readDay(folder: string, day: string): DayLines {
   const path = join(folder, dayFileName(day));
   if (existsSync(`${path}.gz`)) return linesOfDay(folder, day, true);
-  return existsSync(path) ? linesOfDay(folder, day, false) : [];
+  return existsSync(path) ? linesOfDay(folder, day, false) : { lines: [] };
 }

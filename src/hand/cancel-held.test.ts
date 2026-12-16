@@ -427,3 +427,19 @@ function keptOf(read: KeptRead, signed: Hex): Exclude<KeptRead, { kind: 'kept' }
 function filesHolding(folder: string, signed: Hex): string[] {
   return readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((name) => statSync(join(folder, name)).isFile() && readFileSync(join(folder, name), 'utf8').includes(signed));
 }
+
+/** What a broken signer answers in place of a signed transaction: text after the prefix that is not hex. */
+const NOT_HEX: Hex = '0xnot-a-signed-transaction';
+
+describe('the hand step: a signer that answers with text that is not hex', () => {
+  it('refused after the claim and before any record: no transaction recorded, nothing sent, and neither the answer nor any file holds that text', async () => {
+    const folder = stateFolder();
+    saveState(folder, stateWith(HOLD));
+    const chain = new Chain();
+    const signer: HandSigner = { address: unlocked.address, signTransaction: async () => NOT_HEX };
+    const a = await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer, transport: chain });
+    expect(a).toMatchObject({ kind: 'refused', reason: 'signedNotHex', holdId: HOLD, n: 1 });
+    expect({ sends: chain.sent.length, journal: readdirSync(operationsFolder(folder)), operation: readOperation(folder, HOLD).kind }).toEqual({ sends: 0, journal: [`${HOLD}.1.claim`], operation: 'claimed' });
+    expect({ inAnswer: JSON.stringify(a).includes(NOT_HEX.slice(2)), files: filesHolding(folder, NOT_HEX) }).toEqual({ inAnswer: false, files: [] });
+  });
+});

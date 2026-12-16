@@ -38,7 +38,7 @@ function baseFeeOf(answer: RpcAnswer | undefined): bigint | string {
 
 /**
  * The hand step's transport on a node: the hold's cut by the read phase's own reads; the account's next count, the
- * call's gas and the fees, in one batch; and one `eth_sendRawTransaction`, never sent again. An error the node answers
+ * call's gas and the fees, in one batch; and one `eth_sendRawTransaction` per broadcast, with no retry. An error the node answers
  * is a refusal; an exchange that does not finish is unknown, since the node may have taken it.
  */
 export function chainTransport(node: ChainNode, set: BettingSet, account: Address): HandTransport {

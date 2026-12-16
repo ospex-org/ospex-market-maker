@@ -1247,10 +1247,10 @@
     }
    ],
    "typecheck": [
-    "TS2339 src/hand/cancel-held.ts:104",
-    "TS2339 src/hand/cancel-held.ts:104",
-    "TS2339 src/hand/cancel-held.ts:104",
-    "TS2367 src/hand/cancel-held.ts:104"
+    "TS2339 src/hand/cancel-held.ts:105",
+    "TS2339 src/hand/cancel-held.ts:105",
+    "TS2339 src/hand/cancel-held.ts:105",
+    "TS2367 src/hand/cancel-held.ts:105"
    ],
    "witnesses": [
     {
@@ -2132,6 +2132,56 @@
      "error": "AssertionError",
      "frames": [
       "tests/rig/two.rig.ts:580"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-16",
+   "config": "unit",
+   "tests": [
+    "src/hand/resend-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/resend-held.ts",
+     "beforeSha256": "b72c060cfd7bf1a5b41a16784c9eae72d57f1c4ed8e21d1b64c194de63a5a6f4",
+     "afterSha256": "609811bea7f9196199ebac3bf148137f7b0bc8374a29dfb2c15667f0dcd2ce96"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/hand/resend-held.test.ts",
+     "test": "the replay: each refusal sends nothing > a transaction the node holds as pending: refused, nothing sent",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/resend-held.test.ts:260"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N6-17",
+   "config": "unit",
+   "tests": [
+    "src/hand/resend-held.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/hand/resend-held.ts",
+     "beforeSha256": "df2f6af95e5fb52974bf29a47a678fe051c29660ea53a36efbf68b4046a6cd29",
+     "afterSha256": "f8d737d95a1e14e5655a6cdc8656ac42cb98a2042e1bf5b06657f362522c824e"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/hand/resend-held.test.ts",
+     "test": "the replay: the kept bytes bound to the operation before the send > signed by another published account, their hash right: refused as unbound, nothing sent",
+     "error": "AssertionError",
+     "frames": [
+      "src/hand/resend-held.test.ts:341"
      ]
     }
    ]

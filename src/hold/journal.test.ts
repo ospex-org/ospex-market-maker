@@ -1,17 +1,20 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, type Mode, type OpenMode, type PathLike } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bytesToHex, getAddress, hexToBytes, keccak256, type Hex } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { claimOperation, isHoldId, KEPT_FORMAT, newHoldId, OPERATION_FORMAT, operationsFolder, readKeptTransaction, readOperation, recordTransaction, type KeptRead } from './journal.js';
+import { claimOperation, flushJournal, isHoldId, KEPT_FORMAT, newHoldId, OPERATION_FORMAT, operationsFolder, readKeptTransaction, readOperation, recordTransaction, type KeptRead } from './journal.js';
 
 /** The file calls a case may make fail, each once at its next call; every other call is the real one. */
 type FaultAt = 'writeSync' | 'fsyncSync' | 'closeSync' | 'unlinkSync';
 
 /** The faults armed for the next file calls, each taken out as it fires; and how many bytes a failing write still writes. */
 const faults = vi.hoisted(() => ({ armed: new Set<FaultAt>(), writtenBeforeFault: 16 }));
+
+/** Each link and each folder's flush, in order, by the folder's path; the folders open by descriptor; and whether the next folder's flush fails. */
+const folderSteps = vi.hoisted(() => ({ steps: [] as string[], open: new Map<number, string>(), failNextFlush: false }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -23,11 +26,28 @@ vi.mock('node:fs', async (importOriginal) => {
       fs.writeSync(fd, buffer, offset, Math.min(length ?? buffer.length, faults.writtenBeforeFault));
       throw fault('writeSync');
     },
+    openSync: (path: PathLike, flags: OpenMode = 'r', mode?: Mode | null): number => {
+      const fd = fs.openSync(path, flags, mode);
+      if (fs.fstatSync(fd).isDirectory()) folderSteps.open.set(fd, String(path));
+      return fd;
+    },
+    linkSync: (existing: PathLike, made: PathLike): void => {
+      fs.linkSync(existing, made);
+      folderSteps.steps.push('link');
+    },
     fsyncSync: (fd: number): void => {
+      const folder = folderSteps.open.get(fd);
+      if (folder !== undefined) {
+        folderSteps.steps.push(`flush ${folder}`);
+        if (!folderSteps.failNextFlush) return fs.fsyncSync(fd);
+        folderSteps.failNextFlush = false;
+        throw fault('fsyncSync');
+      }
       if (faults.armed.delete('fsyncSync')) throw fault('fsyncSync');
       fs.fsyncSync(fd);
     },
     closeSync: (fd: number): void => {
+      folderSteps.open.delete(fd);
       fs.closeSync(fd);
       if (faults.armed.delete('closeSync')) throw fault('closeSync');
     },
@@ -37,7 +57,11 @@ vi.mock('node:fs', async (importOriginal) => {
     },
   };
 });
-afterEach(() => faults.armed.clear());
+afterEach(() => {
+  faults.armed.clear();
+  folderSteps.steps.length = 0;
+  folderSteps.failNextFlush = false;
+});
 
 const ACCOUNT = getAddress('0x00000000000000000000000000000000000000a1');
 const MATCHING = getAddress('0x0000000000000000000000000000000000000004');
@@ -417,5 +441,88 @@ describe('the operation journal: a record edited on disk names nothing that it h
     claimOperation(dir, claimOf(hold, 1));
     expect(recordTransaction(dir, hold, 1, signedHash, signed)).toEqual({ kind: 'made' });
     expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
+  });
+});
+
+/** Where a folder cannot be opened to be flushed, and its mode bits are not the owner's alone: there the journal flushes no folder and claims no mode. */
+const ON_WINDOWS = process.platform === 'win32';
+
+/** The mask a case that reads a made folder's mode sets, and restores after. */
+const CASE_UMASK = 0o022;
+
+/** A folder's own mode bits. */
+const MODE_BITS = 0o777;
+
+/** The mode a folder made by another program has here, under the case's mask: open to all to read. */
+const OPEN_FOLDER_MODE = 0o755;
+
+describe('the operation journal: each link flushed into its folder before its answer', () => {
+  it('a record linked in a folder already there: on the hosted runner, the folder flushed after the link and before the answer; on Windows, no folder flushed', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    mkdirSync(operationsFolder(dir));
+    expect(claimOperation(dir, claimOf(hold, 1))).toEqual({ kind: 'made' });
+    expect(recordTransaction(dir, hold, 1, signedHash, signed)).toEqual({ kind: 'made' });
+    const flush = `flush ${operationsFolder(dir)}`;
+    expect(folderSteps.steps).toEqual(ON_WINDOWS ? ['link', 'link'] : ['link', flush, 'link', flush]);
+  });
+
+  it('a record linked in folders this journal made: on the hosted runner, the folder flushed and then the parent of each folder made, up to the parent of the first; on Windows, no folder flushed', () => {
+    const root = stateDir();
+    const dir = join(root, 'state', 'of', 'the-maker');
+    expect(claimOperation(dir, claimOf(newHoldId(), 1))).toEqual({ kind: 'made' });
+    const parents = [dir, join(root, 'state', 'of'), join(root, 'state'), root];
+    expect(folderSteps.steps).toEqual(ON_WINDOWS ? ['link'] : ['link', `flush ${operationsFolder(dir)}`, ...parents.map((p) => `flush ${p}`)]);
+  });
+
+  it('a folder flush that fails after the link: on the hosted runner, the record failed, naming the folder and no bytes, and the operation reads as recorded with its bytes kept; on Windows, no folder flushed and the record made', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    folderSteps.failNextFlush = true;
+    const answer = recordTransaction(dir, hold, 1, signedHash, signed);
+    const failed = { kind: 'failed', code: 'EIO', detail: `${hold}.1.sent is linked in ${operationsFolder(dir)}, but ${operationsFolder(dir)} could not be flushed` };
+    expect({ answer, longHex: LONGER_THAN_A_HASH.test(JSON.stringify(answer)) }).toEqual({ answer: ON_WINDOWS ? { kind: 'made' } : failed, longHex: false });
+    expect(readOperation(dir, hold)).toMatchObject({ kind: 'recorded', n: 1, txHash: signedHash });
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
+    expect(readdirSync(operationsFolder(dir)).sort()).toEqual([`${hold}.1.claim`, `${hold}.1.sent`]);
+  });
+
+  it('a claim whose folder flush fails after the link: on the hosted runner, failed, and the operation reads as claimed; on Windows, no folder flushed and the claim made', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    mkdirSync(operationsFolder(dir));
+    folderSteps.failNextFlush = true;
+    const answer = claimOperation(dir, claimOf(hold, 1));
+    expect(answer).toEqual(ON_WINDOWS ? { kind: 'made' } : { kind: 'failed', code: 'EIO', detail: `${hold}.1.claim is linked in ${operationsFolder(dir)}, but ${operationsFolder(dir)} could not be flushed` });
+    expect(readOperation(dir, hold)).toMatchObject({ kind: 'claimed', n: 1 });
+  });
+
+  it("an older record, its hash alone, flushed before a replay: on the hosted runner, the journal's folder and then the state folder; a flush that fails is the answer; on Windows, flushed with no folder opened", () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    recordTransaction(dir, hold, 1, TX_B);
+    folderSteps.steps.length = 0;
+    expect(flushJournal(dir)).toEqual({ kind: 'flushed' });
+    expect(folderSteps.steps).toEqual(ON_WINDOWS ? [] : [`flush ${operationsFolder(dir)}`, `flush ${dir}`]);
+    folderSteps.failNextFlush = true;
+    expect(flushJournal(dir)).toEqual(ON_WINDOWS ? { kind: 'flushed' } : { kind: 'failed', code: 'EIO', detail: `${operationsFolder(dir)} could not be flushed` });
+  });
+});
+
+describe("the operation journal: a folder it makes is its owner's alone", () => {
+  it.skipIf(ON_WINDOWS)("on the hosted runner, under a mask that leaves a folder open to read, the journal's folder it makes is 0700, and one already there keeps its mode; on Windows, skipped, since no mode is claimed there", () => {
+    const before = process.umask(CASE_UMASK);
+    try {
+      const made = stateDir();
+      claimOperation(made, claimOf(newHoldId(), 1));
+      const there = stateDir();
+      mkdirSync(operationsFolder(there), { mode: OPEN_FOLDER_MODE });
+      claimOperation(there, claimOf(newHoldId(), 1));
+      expect([statSync(operationsFolder(made)).mode & MODE_BITS, statSync(operationsFolder(there)).mode & MODE_BITS]).toEqual([0o700, OPEN_FOLDER_MODE]);
+    } finally {
+      process.umask(before);
+    }
   });
 });

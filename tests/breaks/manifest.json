@@ -170,7 +170,7 @@
     },
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "2314c7624ecbcec6328cb6b684fb273c1b9924d46df3952a2ebea61dbfbbda2a",
+     "beforeSha256": "4cc811d4ebb78d41d6bc2d1c20d5a68bb3fa7ebaee71090b6fa3119459a728ba",
      "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
    ],
@@ -479,7 +479,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:757"
+    "TS6133 src/loop/pass.ts:758"
    ],
    "witnesses": [
     {
@@ -790,13 +790,11 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "32a1abb234ae1dbb7b50ff09b0bd3a45eb46696c996c13cc8d0bce9181b12bee",
-     "afterSha256": "2c153142328626b6ea99dcb842f2d9ed439224f9122314b27e429cdc87084677"
+     "beforeSha256": "dd58e1b08a9a6d0997ee97fd621dcd3835e5051ce1b85c6be0efa414069de3b9",
+     "afterSha256": "cdc7618266540ef90ed6e6cbf4abfe9e34cd9fdaecb57665335980832918741f"
     }
    ],
-   "typecheck": [
-    "TS6133 src/loop/pass.ts:9"
-   ],
+   "typecheck": [],
    "witnesses": [
     {
      "file": "tests/rig/money.rig.ts",
@@ -1618,7 +1616,7 @@
       "src/records/wire.ts:69",
       "src/records/wire.ts:77",
       "src/telemetry/index.ts:264",
-      "src/loop/pass.ts:814",
+      "src/loop/pass.ts:807",
       "src/loop/pass.ts:377",
       "src/cli/v3/run.ts:112",
       "tests/rig/fills.rig.ts:96"

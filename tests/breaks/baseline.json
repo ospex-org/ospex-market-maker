@@ -60,7 +60,7 @@
 {"id": "N8-2", "class": "red"},
 {"id": "N8-3", "class": "red"},
 {"id": "N8-4", "class": "red"},
-{"id": "N8-5", "class": "spec-error", "specError": {"first": {"file": "tests/rig/fills.rig.ts", "test": "nothing per tick; every fill recorded > the first quote’s event holds the order’s ten fields with the nonce as a decimal string, and no signature", "error": "Error", "frames": ["src/records/wire.ts:69", "src/records/wire.ts:77", "src/telemetry/index.ts:264", "src/loop/pass.ts:814", "src/loop/pass.ts:377", "src/cli/v3/run.ts:112", "tests/rig/fills.rig.ts:96"]}}},
+{"id": "N8-5", "class": "spec-error", "specError": {"first": {"file": "tests/rig/fills.rig.ts", "test": "nothing per tick; every fill recorded > the first quote’s event holds the order’s ten fields with the nonce as a decimal string, and no signature", "error": "Error", "frames": ["src/records/wire.ts:69", "src/records/wire.ts:77", "src/telemetry/index.ts:264", "src/loop/pass.ts:807", "src/loop/pass.ts:377", "src/cli/v3/run.ts:112", "tests/rig/fills.rig.ts:96"]}}},
 {"id": "N8-6", "class": "red"},
 {"id": "N9-1", "class": "red"},
 {"id": "N9-2", "class": "spec-error", "specError": {"first": {"file": "tests/rig/price.rig.ts", "test": "the price on the book > spread −110/−110 at −3.5, moneyline −200/+170, total 224.5 at −115/−105: line −35 at 204 and 204, 157 and 290, line 2245 at 199 and 208", "error": "AssertionError", "frames": ["tests/rig/price.rig.ts:64"]}}},

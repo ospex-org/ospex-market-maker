@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { GAME_STATUS } from '../../src/chain/abi.js';
 import { monthOf, readV3Summary, type FillRow } from '../../src/cli/v3/summary.js';
-import { OUTCOME, SCORER_ABI } from '../../src/loop/settle.js';
+import { OUTCOME, SCORER_ABI, SIDE } from '../../src/loop/settle.js';
 import { loadState, type MakerState } from '../../src/state/v3/index.js';
 import { receiptOnceMined } from './chain.js';
 import { CENT, DAY, MOVED, openReleased, startMakerRig, type GameFixture, type MakerOnRig, type MakerRig, type QuoteOnBook } from './maker.js';
@@ -69,8 +69,8 @@ function rowFor(rows: readonly FillRow[], fill: { transactionHash: string; logIn
   return rows.filter((r) => String(r.fields.transactionHash).toLowerCase() === fill.transactionHash && Number(r.fields.logIndex) === fill.logIndex);
 }
 
-async function cent(gameId: bigint, lineTicks = -35): Promise<void> {
-  const r = await mr.takeFinal({ gameId, scorer: mr.rig.addresses.spread, lineTicks, positionType: 1, oddsTick: CROSS_204, risk: CENT });
+async function cent(gameId: bigint, lineTicks = -35, positionType: 0 | 1 = SIDE.b): Promise<void> {
+  const r = await mr.takeFinal({ gameId, scorer: mr.rig.addresses.spread, lineTicks, positionType, oddsTick: CROSS_204, risk: CENT });
   expect(r.state).toBe('confirmed');
 }
 
@@ -357,7 +357,55 @@ describe('nothing per tick; every fill recorded', () => {
     expect(Date.parse(String(observed?.passAt))).toBeGreaterThanOrEqual(passFrom);
     expect(Date.parse(String(observed?.passAt))).toBeLessThanOrEqual(passTo);
   });
+
+  it('a fill the maker wins, one it loses, one pushed and one on a voided game: each row’s two stakes are the chain’s own, and its net is the literal of its result in USDC’s base units', async () => {
+    const scored = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const pushed = await mr.tiedGame({ odds: { spread: WHOLE_LINE, moneyline: null, total: null } });
+    const voided = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    await maker.pass();
+    expect((await mr.book(pushed.gameId)).filter(mine).map((q) => q.lineTicks)).toEqual([WHOLE_LINE_TICKS, WHOLE_LINE_TICKS]);
+    await cent(scored.gameId, -35, SIDE.b);
+    await cent(scored.gameId, -35, SIDE.a);
+    await cent(pushed.gameId, WHOLE_LINE_TICKS, SIDE.b);
+    await cent(voided.gameId, -35, SIDE.b);
+    await maker.pass();
+    const lastStart = scored.start > pushed.start ? scored.start : pushed.start;
+    await mr.rig.increaseTime(lastStart - (await mr.rig.time()) + MINUTE);
+    for (const g of [scored, pushed]) {
+      await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.reporter, mr.rig.abis.MockReporter as Abi, 'send', [
+        { gameId: g.gameId, kind: SCORE_KIND, start: 0n, homeScore: 104, awayScore: 97, readings: SCORE_READINGS, payout: mr.rig.accounts.creator.address },
+      ]);
+    }
+    await mr.rig.increaseTime(voided.start + VOID_AFTER - (await mr.rig.time()));
+    await mr.rig.write(mr.rig.accounts.deployer, mr.rig.addresses.reporter, mr.rig.abis.MockReporter as Abi, 'send', [
+      { gameId: voided.gameId, kind: VOID_KIND, start: 0n, homeScore: 0, awayScore: 0, readings: NO_FINAL_READINGS, payout: mr.rig.accounts.creator.address },
+    ]);
+    await mr.rig.mine(1);
+    await maker.pass();
+    await maker.pass();
+    const onChain = await census();
+    const rows = table();
+    const fillsOf = (g: GameFixture, makerSide: number) => onChain.filter((f) => f.args.gameId === g.gameId && Number(f.args.makerPositionType) === makerSide);
+    const seen = ([[scored, SIDE.a], [scored, SIDE.b], [pushed, SIDE.a], [voided, SIDE.a]] as const).map(([g, side]) =>
+      fillsOf(g, side).map((f) => {
+        const own = rowFor(rows, f);
+        return { rows: own.length, stakes: [own[0]?.fields.makerRisk, own[0]?.fields.takerRisk], chain: [String(f.args.makerRisk), String(f.args.takerRisk)], settlement: own[0]?.settlement };
+      }),
+    );
+    console.log(`# the four fills: ${JSON.stringify(seen)}`);
+    expect(seen.map((list) => list.map((s) => [s.rows, s.settlement]))).toEqual([
+      [[1, { outcome: OUTCOME.home, result: 'won', net: '9984' }]],
+      [[1, { outcome: OUTCOME.home, result: 'lost', net: '-9600' }]],
+      [[1, { outcome: OUTCOME.push, result: 'push', net: '0' }]],
+      [[1, { outcome: OUTCOME.void, result: 'void', net: '0' }]],
+    ]);
+    expect(seen.flat().map((s) => s.stakes)).toEqual(seen.flat().map((s) => s.chain));
+  });
 });
+
+/** The spread at a whole line, home −7 at the golden −110 both ways: a game that ends 104–97 lands on it, a push. */
+const WHOLE_LINE = { ...MOVED, homeLine: -7, awayLine: 7 };
+const WHOLE_LINE_TICKS = -70;
 
 /** The spread on the golden line at home −120 and away +100: the reading B, after the quote was signed at the golden −110 both ways. */
 const READING_B = { market: 'spread' as const, homeLine: -3.5, awayLine: 3.5, homeOddsAmerican: -120, awayOddsAmerican: 100, upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' };

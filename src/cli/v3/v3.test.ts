@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAddress, type Address, type Hex } from 'viem';
@@ -10,7 +10,7 @@ import { dayFileName } from '../../records/index.js';
 import { saveState, type MakerState } from '../../state/v3/index.js';
 import { v3Commands } from './index.js';
 import { readV3Status, renderV3StatusText, v3StatusExitCode } from './status.js';
-import { readV3Summary, SummaryRefused, v3SummaryExitCode } from './summary.js';
+import { readV3Summary, renderV3SummaryJson, renderV3SummaryText, SummaryRefused, v3SummaryExitCode, type V3Summary } from './summary.js';
 
 const ACCOUNT: Address = getAddress('0x00000000000000000000000000000000000000a1');
 const MATCHING: Address = getAddress('0x0000000000000000000000000000000000000004');
@@ -141,5 +141,65 @@ describe('v3 summary --month: settlements', () => {
       ['a', { outcome: 2, result: 'won', net: '99000' }],
       ['b', null],
     ]);
+  });
+});
+
+describe("v3 summary --month: each fill's two fair chances, and a damaged day", () => {
+  const at = '2026-12-09T01:00:00.000Z';
+  const fillLine = (identity: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ at, kind: 'fill', identity, canonical: true, ...extra });
+  const textOf = (s: V3Summary): string => {
+    let out = '';
+    renderV3SummaryText(s, { write: (t: string) => (out += t) });
+    return out;
+  };
+  const rowOf = (text: string, identity: string): string => text.split('\n').find((l) => l.startsWith(`  2026-12-09 ${identity}:`)) ?? `no row for ${identity}`;
+  const QUOTE_FAIR = { n: '23100', d: '46200' };
+  const FIRST_OBSERVED = { passAt: at, source: 'feed', key: 'g-1', served: { homeLine: -3.5, homeOddsAmerican: -120, awayOddsAmerican: 100 }, stamps: { upstreamLastUpdated: '', pollCapturedAt: '', changedAt: '' }, fair: { n: '24000', d: '46000' } };
+
+  it("a row prints its quote's fair chance and the reading first observed, as the line holds them, and the JSON keeps the line whole", () => {
+    const f = folder();
+    writeFileSync(join(f, dayFileName('2026-12-09')), `${fillLine('a', { quoteFair: QUOTE_FAIR, firstObserved: FIRST_OBSERVED })}\n`);
+    const s = readV3Summary(f, '2026-12');
+    expect(rowOf(textOf(s), 'a')).toContain(`; quoteFair 23100/46200; firstObserved fair 24000/46000, source feed, passAt ${at}; canonical`);
+    let json = '';
+    renderV3SummaryJson(s, { write: (t: string) => (json += t) });
+    expect(JSON.parse(json)).toMatchObject({ schemaVersion: 1, summary: { damagedDays: [], fills: [{ identity: 'a', fields: { quoteFair: QUOTE_FAIR, firstObserved: FIRST_OBSERVED } }] } });
+    expect(v3SummaryExitCode(s)).toBe(0);
+  });
+
+  it('each reason a line holds for no fair chance or no reading is printed as the line holds it', () => {
+    const f = folder();
+    const cases: Array<[unknown, unknown, string]> = [
+      [{ unavailable: 'quoteNotInLog', daysLookedBack: 31 }, { passAt: at, unavailable: 'marketUnknown' }, `quoteFair unavailable quoteNotInLog, daysLookedBack 31; firstObserved unavailable marketUnknown, passAt ${at}`],
+      [{ unavailable: 'quoteFairUnreadable' }, { passAt: at, unavailable: 'gameNotRead' }, `quoteFair unavailable quoteFairUnreadable; firstObserved unavailable gameNotRead, passAt ${at}`],
+      [{ unavailable: 'quoteDayUnreadable', day: '2026-12-08' }, { passAt: at, unavailable: 'feedUnavailable', answer: 'notFound' }, `quoteFair unavailable quoteDayUnreadable, day 2026-12-08; firstObserved unavailable feedUnavailable, passAt ${at}, answer notFound`],
+      [QUOTE_FAIR, { passAt: at, unavailable: 'numbersMissing', served: {} }, `quoteFair 23100/46200; firstObserved unavailable numbersMissing, passAt ${at}, served {}`],
+      [QUOTE_FAIR, { passAt: at, unavailable: 'lineNotPresent', served: { homeLine: -4 } }, `quoteFair 23100/46200; firstObserved unavailable lineNotPresent, passAt ${at}, served {"homeLine":-4}`],
+      [QUOTE_FAIR, { passAt: at, unavailable: 'priceRefused', refusal: 'LINE_NOT_TENTHS', served: { homeLine: -3.55 } }, `quoteFair 23100/46200; firstObserved unavailable priceRefused, passAt ${at}, refusal LINE_NOT_TENTHS, served {"homeLine":-3.55}`],
+    ];
+    writeFileSync(join(f, dayFileName('2026-12-09')), `${cases.map(([quoteFair, firstObserved], i) => fillLine(`r${i}`, { quoteFair, firstObserved })).join('\n')}\n`);
+    const text = textOf(readV3Summary(f, '2026-12'));
+    expect(cases.map((_, i) => rowOf(text, `r${i}`).includes(`; ${cases[i]?.[2] ?? 'no case'}; canonical`))).toEqual(cases.map(() => true));
+  });
+
+  it('an older line that holds neither says that each was not recorded, and is not an error', () => {
+    const f = folder();
+    writeFileSync(join(f, dayFileName('2026-12-09')), `${fillLine('old')}\n`);
+    const s = readV3Summary(f, '2026-12');
+    expect(rowOf(textOf(s), 'old')).toContain('; quoteFair not recorded; firstObserved not recorded; canonical');
+    expect([s.unplaced, v3SummaryExitCode(s)]).toEqual([[], 0]);
+  });
+
+  it("a month with one damaged day: the table lists that day and why, exits 1, and still shows the other days' rows; an error of the file system itself still throws", () => {
+    const f = folder();
+    writeFileSync(join(f, dayFileName('2026-12-08')), `${fillLine('before')}\n`);
+    writeFileSync(join(f, `${dayFileName('2026-12-09')}.gz`), 'not gzip');
+    writeFileSync(join(f, dayFileName('2026-12-10')), `${fillLine('after')}\n`);
+    const s = readV3Summary(f, '2026-12');
+    expect([s.fills.map((r) => r.identity), s.damagedDays, v3SummaryExitCode(s)]).toEqual([['before', 'after'], [{ day: '2026-12-09', why: 'will not decompress: incorrect header check' }], 1]);
+    expect(textOf(s)).toContain('days not read: 1\n  2026-12-09: will not decompress: incorrect header check\n');
+    rmSync(join(f, `${dayFileName('2026-12-09')}.gz`));
+    mkdirSync(join(f, `${dayFileName('2026-12-09')}.gz`));
+    expect(() => readV3Summary(f, '2026-12')).toThrow(/EISDIR/);
   });
 });

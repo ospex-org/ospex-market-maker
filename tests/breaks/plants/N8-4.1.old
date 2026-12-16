@@ -1,0 +1,1 @@
+      writer.write(kind, { ...payload, quoteFair: fairOf(fill.orderHash), firstObserved: firstObserved(fill) });

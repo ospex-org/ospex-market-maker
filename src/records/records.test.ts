@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
-import { dayFileName, EventWriter, printLifecycle, readMonth, utcDay } from './index.js';
+import { dayFileName, EventWriter, printLifecycle, readMonth, readMonthWithGaps, utcDay } from './index.js';
 
 /** A signature's length in hex digits, built here so no literal run appears in this file. */
 const SIGNATURE_HEX = 130;
@@ -146,5 +146,24 @@ describe('a month read back, in both forms', () => {
       { kind: 'unplaced', day: '2026-12-01', raw: lines[3], why: 'not an object: an array' },
       { kind: 'unplaced', day: '2026-12-01', raw: lines[4], why: 'not JSON' },
     ]);
+  });
+});
+
+describe('a damaged day in a month read back', () => {
+  it('readMonth stays strict: a day file that will not decompress throws, naming the day; readMonthWithGaps reads the other days and lists it', () => {
+    const dir = folder();
+    writerAt(dir, '2026-12-01T10:00:00.000Z').write('gameTied', { gameId: '1' });
+    writeFileSync(join(dir, `${dayFileName('2026-12-02')}.gz`), 'not gzip');
+    writerAt(dir, '2026-12-03T10:00:00.000Z').write('gameTied', { gameId: '3' });
+    const damaged = { day: '2026-12-02', why: 'will not decompress: incorrect header check' };
+    let thrown: unknown = null;
+    try {
+      readMonth(dir, '2026-12');
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toMatchObject({ name: 'DayDamaged', damaged, message: 'records: the day file of 2026-12-02 will not decompress: incorrect header check' });
+    const read = readMonthWithGaps(dir, '2026-12');
+    expect([read.lines.map((l) => (l.kind === 'event' ? l.event.gameId : l.raw)), read.damagedDays]).toEqual([['1', '3'], [damaged]]);
   });
 });

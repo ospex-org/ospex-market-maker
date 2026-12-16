@@ -915,4 +915,62 @@ describe('the built v3 cancel-held on the local chain: the record before the bro
     expect([sends.facts, sends.raws.length, sends.forwarded]).toEqual([1, 0, 0]);
     expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
   });
+
+  /** The hold case's settings again, in a folder of their own, naming a key file that does not exist: a run that opens the keystore fails. */
+  function withoutKeyFile(c: HoldCase): string {
+    const folder = mkdtempSync(join(c.root, 'no-key-'));
+    return writeSettings(folder, { chainId, signpost: rig.addresses.signpost, entry: Number(rig.bettingEntryId), nodeUrl: relay.url, courierUrl: refuser.url, feedUrl: refuser.url, account, keystorePath: join(folder, 'no-key-file.json'), stateDir: c.state });
+  }
+
+  /** One run of the built `resend-held` on a settings file, in folders of its own, with its signing watch. A run its watchdog stopped fails the set-up. */
+  async function replayRun(settings: string): Promise<WatchedRun> {
+    const place = placeFor('replay');
+    try {
+      const child = startChild(program(), ['v3', 'resend-held', '-c', settings], place, HAND_LIMIT_MS, watchSigning(program(), place));
+      const end = await child.ended;
+      if (end.stopped !== null) throw new Error(`resend-held was stopped by the ${end.stopped}: ${child.stderr()}`);
+      return { code: end.code, out: child.stdout(), err: child.stderr(), signed: signedIn(place) };
+    } finally {
+      rmSync(place.root, { recursive: true, force: true });
+    }
+  }
+
+  /** The line `resend-held` prints when it sent: the operation, the transaction and the node's answer. */
+  const REPLAYED_LINE = /^resend-held: hold [0-9a-f]+, operation (\d+), (0x[0-9a-f]{64}) sent again from its kept bytes; the node's answer: (\w+)/m;
+
+  function replayedOf(run: HandRun): { n: number; tx: string; answer: string } | null {
+    const m = REPLAYED_LINE.exec(run.out);
+    return m === null ? null : { n: Number(m[1]), tx: m[2] ?? '', answer: m[3] ?? '' };
+  }
+
+  const HOLD_R = '8b'.repeat(16);
+
+  it('a broadcast dropped before the node, then the built resend-held: exit 0, the node has the recorded hash, nothing signed again and the journal the same; once its block is final, the hold is released at operation 1', async () => {
+    const c = holdCase(HOLD_R);
+    await finalAt('latest');
+    relay.rules = rules((x) => (x.calls.some(isSend) ? { kind: 'drop' } : FORWARD));
+    const from = relay.exchanges.length;
+    const run = await handRun(c.settings);
+    relay.rules = rules();
+    const sent = sentOf(run);
+    expect([run.code, sent?.n, sent?.answer]).toEqual([1, 1, 'unknown']);
+    if (sent === null) return;
+    expect(await rig.rpc('eth_getTransactionByHash', [sent.tx])).toBeNull();
+    const before = journalDigests(c.state);
+    const replay = await replayRun(withoutKeyFile(c));
+    expect(replay.code, `${replay.out}${replay.err}`).toBe(0);
+    expect(replayedOf(replay)).toEqual({ n: 1, tx: sent.tx, answer: 'accepted' });
+    expect(journalDigests(c.state)).toEqual(before);
+    expect(await rig.rpc('eth_getTransactionByHash', [sent.tx])).not.toBeNull();
+    expect([run.signed.length, replay.signed.length]).toEqual([1, 0]);
+    const receipt = await minedAs(sent.tx, run.signed[0]);
+    await rig.mine(Number(PAST_FINAL));
+    await finalAt(BigInt(receipt.blockNumber) + PAST_FINAL);
+    const after = await handRun(c.settings);
+    expect([after.code, refusalOf(after), after.signed.length]).toEqual([1, 'released', 0]);
+    expect(after.out).toContain(`operation 1, ${sent.tx}, ends the hold`);
+    const sends = sendsSince(from);
+    expect([sends.facts, sends.raws.map((raw) => keccak256(raw)), sends.forwarded]).toEqual([1, [sent.tx, sent.tx], 1]);
+    expect([relay.faults, refuser.exchanges.length]).toEqual([[], 0]);
+  });
 });

@@ -3,8 +3,10 @@ import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, read
 import { basename, join } from 'node:path';
 import { bytesToHex, hexToBytes, isHex, keccak256, type Hex } from 'viem';
 
+import { isHash } from '../courier/read.js';
 import { errorCode, removeTemporary } from '../locks/index.js';
 import { FILE_MODE, writeAllAndFlush } from '../records/durable.js';
+import { isPlainObject } from '../records/wire.js';
 import { decodeShape, encodeShape, type Shape, type Spec } from '../state/v3/index.js';
 
 /** The operation journal's folder in the state folder: written by the hand step alone, and only read by the maker. */
@@ -81,13 +83,33 @@ function readJson(folder: string, name: string): { json: unknown } | string {
   }
 }
 
-/** One record decoded by its spec: every key known and present, in any order, its format the given one, its hold and number its own. */
+/**
+ * A record's JSON decoded by its spec, or why not, naming the record's file and the field that failed and never a value
+ * the record holds: a key that its spec does not know is reported as there, never by its name.
+ */
+function decodeFields<S extends Spec>(spec: S, json: unknown, name: string): Shape<S> | string {
+  const decoded = decodeShape(spec, json, name);
+  if (typeof decoded !== 'string' || !isPlainObject(json)) return decoded;
+  const fields = decodeShape(spec, Object.fromEntries(Object.keys(spec).filter((key) => Object.hasOwn(json, key)).map((key) => [key, json[key]])), name);
+  return typeof fields === 'string' ? fields : `${name} has an unknown key`;
+}
+
+/**
+ * One record decoded by its spec: every key known and present, in any order, its format the given one, its hold and
+ * number its own; or why not, naming the record's file and the field that failed and never a value the record holds.
+ */
 function decodeRecord<S extends Spec & { format: 'text'; holdId: 'text'; n: 'int' }>(spec: S, format: string, json: unknown, name: string, holdId: string, n: number): Shape<S> | string {
-  const record = decodeShape(spec, json, name);
+  const record = decodeFields(spec, json, name);
   if (typeof record === 'string') return record;
-  if (record.format !== format) return `${name}'s format is ${JSON.stringify(record.format)}, not ${format}`;
-  if (record.holdId !== holdId || record.n !== n) return `${name} names hold ${record.holdId} and operation ${record.n}`;
+  if (record.format !== format) return `${name}.format is not ${format}`;
+  if (record.holdId !== holdId) return `${name}.holdId is not the hold in its name`;
+  if (record.n !== n) return `${name}.n is not the number in its name`;
   return record;
+}
+
+/** Why a record's hash is not exactly 32 bytes of hex, naming its field and never its value; null where it is a hash. */
+function notAHash(name: string, txHash: string): string | null {
+  return isHash(txHash) ? null : `${name}.txHash is not a hash`;
 }
 
 /** The format a record's JSON names, read before the record is decoded, or undefined where it names none. */
@@ -97,7 +119,8 @@ function formatOf(json: unknown): unknown {
 
 /**
  * Operation n's transaction record, decoded by the spec of the format it names: a record of `KEPT_FORMAT` must hold
- * the signed bytes, and any other is decoded as a record of `OPERATION_FORMAT`, which holds the hash alone.
+ * the signed bytes, and any other is decoded as a record of `OPERATION_FORMAT`, which holds the hash alone. In either,
+ * the hash is exactly 32 bytes of hex, or the record does not read.
  */
 function readSent(folder: string, holdId: string, n: number): SentRecord | string {
   const name = recordName(holdId, n, 'sent');
@@ -105,15 +128,15 @@ function readSent(folder: string, holdId: string, n: number): SentRecord | strin
   if (typeof read === 'string') return read;
   if (formatOf(read.json) === KEPT_FORMAT) {
     const kept = decodeRecord(KEPT_SPEC, KEPT_FORMAT, read.json, name, holdId, n);
-    return typeof kept === 'string' ? kept : { format: KEPT_FORMAT, txHash: kept.txHash, raw: kept.raw };
+    return typeof kept === 'string' ? kept : (notAHash(name, kept.txHash) ?? { format: KEPT_FORMAT, txHash: kept.txHash, raw: kept.raw });
   }
   const sent = decodeRecord(SENT_SPEC, OPERATION_FORMAT, read.json, name, holdId, n);
-  return typeof sent === 'string' ? sent : { format: OPERATION_FORMAT, txHash: sent.txHash };
+  return typeof sent === 'string' ? sent : (notAHash(name, sent.txHash) ?? { format: OPERATION_FORMAT, txHash: sent.txHash });
 }
 
 /**
  * Why signed bytes are not the transaction of a hash: text that is not hex of whole bytes, or bytes that hash to another hash.
- * It names the two hashes and never the bytes; null where they are its transaction.
+ * The hash must already have passed `notAHash`: it names the two hashes and never the bytes; null where they are its transaction.
  */
 function bytesUnbound(name: string, raw: Hex, txHash: Hex): string | null {
   if (!isHex(raw, { strict: true })) return `${name}'s bytes are not hex`;
@@ -216,11 +239,14 @@ export function claimOperation(stateDir: string, claim: Omit<Claim, 'format'>): 
 }
 
 /**
- * Records operation n's transaction, once, before it is sent. With its signed bytes, the record is of `KEPT_FORMAT`,
- * and bytes that do not hash to the hash are refused with nothing written; without them, it holds the hash alone.
+ * Records operation n's transaction, once, before it is sent. A hash that is not exactly 32 bytes of hex is refused with
+ * nothing written. With its signed bytes, the record is of `KEPT_FORMAT`, and bytes that do not hash to the hash are
+ * refused with nothing written; without them, it holds the hash alone.
  */
 export function recordTransaction(stateDir: string, holdId: string, n: number, txHash: Hex, raw?: Hex): LinkAnswer {
   const name = recordName(holdId, n, 'sent');
+  const unhashed = notAHash(name, txHash);
+  if (unhashed !== null) return { kind: 'failed', code: null, detail: unhashed };
   if (raw === undefined) return linkOnce(operationsFolder(stateDir), name, JSON.stringify(encodeShape(SENT_SPEC, { format: OPERATION_FORMAT, holdId, n, txHash })));
   const unbound = bytesUnbound(name, raw, txHash);
   if (unbound !== null) return { kind: 'failed', code: null, detail: unbound };

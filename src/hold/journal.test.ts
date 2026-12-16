@@ -120,7 +120,7 @@ describe('the operation journal', () => {
     expect(readOperation(dir, hold)).toMatchObject({ kind: 'claimed', n: 1, claim: { chainId: 137 } });
     const { chainId, ...rest } = record;
     writeFileSync(path, JSON.stringify({ ...rest, chainID: chainId }));
-    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.claim has an unknown key "chainID"` });
+    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.claim lacks "chainId"` });
   });
 
   it('refuses a record that names another hold or number than its name', () => {
@@ -129,7 +129,7 @@ describe('the operation journal', () => {
     const other = newHoldId();
     mkdirSync(operationsFolder(dir), { recursive: true });
     writeFileSync(join(operationsFolder(dir), `${hold}.1.claim`), JSON.stringify({ format: OPERATION_FORMAT, ...claimOf(other, 1) }));
-    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.claim names hold ${other} and operation 1` });
+    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.claim.holdId is not the hold in its name` });
   });
 
   it('makes hold ids of sixteen random bytes, and knows one', () => {
@@ -264,8 +264,8 @@ describe('the operation journal: the signed bytes kept with their hash', () => {
     expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent lacks "raw"` });
     expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent lacks "raw"` });
     writeKept(dir, hold, { format: OPERATION_FORMAT });
-    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent has an unknown key "raw"` });
-    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent has an unknown key "raw"` });
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent has an unknown key` });
+    expect(readOperation(dir, hold)).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent has an unknown key` });
   });
 
   it('reads a temporary file that a stop before the link left as no record: the operation stays claimed', () => {
@@ -311,5 +311,111 @@ describe('the operation journal: a write that fails leaves no temporary file beh
     });
     expect(readOperation(dir, hold)).toMatchObject({ kind: 'claimed', n: 1 });
     expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'unreadable', detail: `${hold}.1.sent could not be read as JSON: ENOENT` });
+  });
+});
+
+/** Hex longer than a hash's 64 digits: what no answer or reason may hold, since the kept bytes are longer than any hash. */
+const LONGER_THAN_A_HASH = /[0-9a-f]{65,}/i;
+
+/** Values that are not exactly 32 bytes of hex, for a record's hash: the kept bytes, a byte fewer and a byte more than a hash, a digit fewer, and none. */
+function notHashes(): Hex[] {
+  return [signed, `0x${signedHash.slice(2, -2)}`, `${signedHash}00`, `0x${signedHash.slice(2, -1)}`, '0x'];
+}
+
+/**
+ * What both readers answer for operation 1's record, by yes and no so that no failure prints the record: whether each is
+ * unreadable with the given reason, and whether either answer holds hex longer than a hash.
+ */
+function readBoth(dir: string, hold: string, reason: string): { operation: boolean; kept: boolean; longHex: boolean } {
+  const operation = readOperation(dir, hold);
+  const kept = readKeptTransaction(dir, hold, 1);
+  return {
+    operation: operation.kind === 'unreadable' && operation.detail === reason,
+    kept: kept.kind === 'unreadable' && kept.detail === reason,
+    longHex: LONGER_THAN_A_HASH.test(JSON.stringify(operation)) || LONGER_THAN_A_HASH.test(JSON.stringify(kept)),
+  };
+}
+
+/** How many of the readings are unreadable with their reason by each reader, and how many hold hex longer than a hash. */
+function countBoth(seen: readonly { operation: boolean; kept: boolean; longHex: boolean }[]): { cases: number; operation: number; kept: number; longHex: number } {
+  return { cases: seen.length, operation: seen.filter((s) => s.operation).length, kept: seen.filter((s) => s.kept).length, longHex: seen.filter((s) => s.longHex).length };
+}
+
+describe('the operation journal: a record edited on disk names nothing that it holds', () => {
+  it('refuses a record whose hash is not exactly 32 bytes of hex, the kept bytes among them, in either format: both readers unreadable, naming the file and the field and no bytes', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    const formats: Record<string, unknown>[] = [{}, { format: OPERATION_FORMAT, raw: undefined }];
+    const seen = formats.flatMap((format) =>
+      notHashes().map((txHash) => {
+        writeKept(dir, hold, { ...format, txHash });
+        return readBoth(dir, hold, `${hold}.1.sent.txHash is not a hash`);
+      }),
+    );
+    const all = formats.length * notHashes().length;
+    expect(countBoth(seen)).toEqual({ cases: all, operation: all, kept: all, longHex: 0 });
+    writeKept(dir, hold, {});
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
+    expect(readOperation(dir, hold)).toMatchObject({ kind: 'recorded', n: 1, txHash: signedHash });
+  });
+
+  it('refuses a record with a key that its format does not know, named by the kept bytes or holding them, in either format: both readers unreadable, naming neither the key nor its value', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    const older = { format: OPERATION_FORMAT, raw: undefined };
+    const records: Record<string, unknown>[] = [{ [signed]: 1 }, { [signed]: signed }, { extra: signed }, { ...older, [signed]: 1 }, { ...older, extra: signed }, { format: OPERATION_FORMAT }];
+    const seen = records.map((fields) => {
+      writeKept(dir, hold, fields);
+      return readBoth(dir, hold, `${hold}.1.sent has an unknown key`);
+    });
+    expect(countBoth(seen)).toEqual({ cases: records.length, operation: records.length, kept: records.length, longHex: 0 });
+    writeKept(dir, hold, {});
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
+  });
+
+  it('refuses a record whose field of the wrong shape holds the kept bytes: both readers unreadable, naming the file and the field and no bytes', () => {
+    const dir = stateDir();
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    const records: [Record<string, unknown>, string][] = [
+      [{ holdId: signed }, 'holdId is not the hold in its name'],
+      [{ holdId: [signed] }, 'holdId is not text'],
+      [{ format: signed, raw: undefined }, `format is not ${OPERATION_FORMAT}`],
+      [{ n: signed }, 'n is not a whole number'],
+      [{ txHash: [signed] }, 'txHash is not hex'],
+      [{ raw: [signed] }, 'raw is not hex'],
+    ];
+    const seen = records.map(([fields, why]) => {
+      writeKept(dir, hold, fields);
+      return readBoth(dir, hold, `${hold}.1.sent.${why}`);
+    });
+    expect(countBoth(seen)).toEqual({ cases: records.length, operation: records.length, kept: records.length, longHex: 0 });
+    writeKept(dir, hold, {});
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
+  });
+
+  it('refuses to record a hash that is not exactly 32 bytes of hex, the kept bytes among them, with its bytes or without: nothing written, and the answer names the file and the field and no bytes', () => {
+    const dir = stateDir();
+    const raws = [undefined, signed];
+    const seen = raws.flatMap((raw) =>
+      notHashes().map((txHash) => {
+        const hold = newHoldId();
+        claimOperation(dir, claimOf(hold, 1));
+        const answer = recordTransaction(dir, hold, 1, txHash, raw);
+        return {
+          refused: answer.kind === 'failed' && answer.code === null && answer.detail === `${hold}.1.sent.txHash is not a hash`,
+          claimAlone: readOperation(dir, hold).kind === 'claimed',
+          longHex: LONGER_THAN_A_HASH.test(JSON.stringify(answer)),
+        };
+      }),
+    );
+    const all = raws.length * notHashes().length;
+    expect({ cases: seen.length, refused: seen.filter((s) => s.refused).length, claimAlone: seen.filter((s) => s.claimAlone).length, longHex: seen.filter((s) => s.longHex).length }).toEqual({ cases: all, refused: all, claimAlone: all, longHex: 0 });
+    const hold = newHoldId();
+    claimOperation(dir, claimOf(hold, 1));
+    expect(recordTransaction(dir, hold, 1, signedHash, signed)).toEqual({ kind: 'made' });
+    expect(keptOf(readKeptTransaction(dir, hold, 1))).toEqual({ kind: 'kept', txHash: signedHash, bytesHash: signedHash, same: true });
   });
 });

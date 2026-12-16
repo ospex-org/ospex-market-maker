@@ -752,7 +752,7 @@ class PassWork {
     const capFills = this.state.fills.filter((f) => f.canonical).map((f) => ({ line: lineOfFill(f.fill), side: f.fill.makerPositionType === 0 ? (0 as const) : (1 as const), makerRisk: f.fill.makerRisk, blockNumber: f.fill.blockNumber }));
     const consumed = trip === null ? new Map<string, bigint>() : consumedSinceTrip(trip, capFills);
     const nowMs = this.#deps.now().getTime();
-    const checks: MoneyCheck[] = [];
+    const tally: MoneyTally = { books: this.#books(r, this.#counted()), answers: [], candidates: [] };
     for (const want of wants) {
       if (r.H.number < m.watermark) return out;
       const lost = m.lostRace.get(sideKeyOf(want.line, want.side));
@@ -783,10 +783,14 @@ class PassWork {
         if (frozen < stake) stake = frozen;
       }
       if (stake <= 0n || !keepsBound(book, want.side, stake, settings.directionalLimit)) continue;
-      const books = withCandidates(this.#books(r, counted), [{ line: want.line, side: want.side, stake }]);
+      const candidate: Candidate = { line: want.line, side: want.side, stake };
+      const books = withCandidates(this.#books(r, counted), [candidate]);
       const money = checkMoney(books, { balance: r.cut.balance, allowance: r.cut.allowance, reserve: settings.reserve });
-      checks.push({ line: want.line, side: want.side, stake, answer: money });
-      if (money.kind !== 'fits') continue;
+      tally.answers.push(money);
+      if (money.kind !== 'fits') {
+        tally.candidates.push(candidate);
+        continue;
+      }
       const order: OspexOrder = {
         account: getAddress(settings.account),
         gameId: want.line.gameId,
@@ -800,7 +804,9 @@ class PassWork {
         minFill: minimumFillFor(settings.minimumFill, stake),
       };
       const hash = orderHash(order, set.chainId, set.matching);
-      if (m.spent.has(lower(hash)) || this.res.some((s) => lower(s.orderHash) === lower(hash))) continue;
+      const alreadyCounted = this.res.some((s) => lower(s.orderHash) === lower(hash));
+      if (!alreadyCounted) tally.candidates.push(candidate);
+      if (m.spent.has(lower(hash)) || alreadyCounted) continue;
       const signature = await signOrder(order, set.chainId, set.matching, signer);
       writer.write('quoteSigned', {
         orderHash: hash,
@@ -839,24 +845,24 @@ class PassWork {
       m.signatures.set(lower(hash), { order, signature });
       out.push({ stored, order, signature });
     }
-    this.#reportMoney(r, checks);
+    this.#reportMoney(r, tally);
     return out;
   }
 
   /**
    * The money holds, once a pass, after its last money check. The balance is held where the pass refused a candidate
    * for it, and clear where it checked one and refused none; the allowance likewise, over the candidates that reached
-   * its check. A pass that checked no candidate reports neither. A held line's numbers are the money check's over every
-   * counted signature with every refused candidate added; the allowance's are read with the balance set to that need
-   * and the reserve, so that its check is reached. Each held event keeps the answer of the first candidate refused.
+   * its check. A pass that checked no candidate reports neither. A held line's numbers are the money check's over the
+   * books before the pass with each of its candidates added once; the allowance's are read with the balance set to that
+   * need and the reserve, so that its check is reached. Each held event keeps the answer of the first candidate refused.
    */
-  #reportMoney(r: ReadResult, checks: readonly MoneyCheck[]): void {
+  #reportMoney(r: ReadResult, tally: MoneyTally): void {
     const { settings, episodes } = this.#deps;
-    if (checks.length === 0) return;
-    const answers = checks.map((c) => c.answer);
+    const answers = tally.answers;
+    if (answers.length === 0) return;
     const byBalance = answers.find((a) => a.kind === 'heldByBalance');
     const byAllowance = answers.find((a) => a.kind === 'heldByAllowance');
-    const books = withCandidates(this.#books(r, this.#counted()), checks.filter((c) => c.answer.kind !== 'fits'));
+    const books = withCandidates(tally.books, tally.candidates);
     const money = { balance: r.cut.balance, allowance: r.cut.allowance, reserve: settings.reserve };
     const ofPass = checkMoney(books, money);
     const drawn = ofPass.kind === 'heldByBalance' ? checkMoney(books, { ...money, balance: ofPass.need + ofPass.reserve }) : ofPass;
@@ -917,9 +923,15 @@ interface Candidate {
   stake: bigint;
 }
 
-/** A candidate the money checks were run on, with their answer. */
-interface MoneyCheck extends Candidate {
-  answer: MoneyAnswer;
+/**
+ * What a pass's money checks found: the books before its first candidate, each check's answer in order, and each
+ * candidate that could be a new liability, once: refused, signed, or let through and then skipped with no counted
+ * signature of its own.
+ */
+interface MoneyTally {
+  books: LineBook[];
+  answers: MoneyAnswer[];
+  candidates: Candidate[];
 }
 
 /** The books with each candidate's stake counted on its line's side. */

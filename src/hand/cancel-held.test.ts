@@ -1,13 +1,13 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KeystoreSigner } from '@ospex/sdk/signers/keystore';
-import { getAddress, keccak256, parseTransaction, recoverTransactionAddress, toHex, type Address, type Hex, type TransactionSerialized } from 'viem';
+import { getAddress, isHex, keccak256, parseTransaction, recoverTransactionAddress, toHex, type Address, type Hex, type TransactionSerialized } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import type { BettingSet, BlockRef, HandStepAnswer, StepTransaction } from '../chain/index.js';
-import { claimOperation, operationsFolder, readOperation, recordTransaction } from '../hold/journal.js';
+import { claimOperation, operationsFolder, readKeptTransaction, readOperation, recordTransaction, type KeptRead } from '../hold/journal.js';
 import type { HoldCut } from '../hold/release.js';
 import { handSigner, type HandSigner } from '../signer/hand.js';
 import { saveState, type MakerState } from '../state/v3/index.js';
@@ -210,7 +210,7 @@ describe('the hand step: a broadcast held or dropped', () => {
       chain.read = (txHash) => factsOf(txHash ?? hashOf(0n), { kind: 'notFound' }, false);
       const again = await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer: c.signer, transport: chain });
       expect(again).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
-      expect(journalBytes(folder)).toEqual(before);
+      expect(digestsOf(journalBytes(folder))).toEqual(digestsOf(before));
       expect([c.signatures(), chain.sent.length]).toEqual([1, 1]);
     });
   }
@@ -325,3 +325,105 @@ describe('the hand step: one writer of the operation', () => {
     expect([c.signatures(), chain.sent.length]).toEqual([0, 0]);
   });
 });
+
+describe('the hand step: the signed bytes kept with their hash before the broadcast', () => {
+  it('at the pause before the broadcast, the journal on disk holds the signed bytes: their hash is the recorded hash, and they are the bytes the signer returned', async () => {
+    const folder = stateFolder();
+    saveState(folder, stateWith(HOLD));
+    const chain = new Chain();
+    const c = countedSigner();
+    const returned: Hex[] = [];
+    const signer: HandSigner = {
+      address: c.signer.address,
+      signTransaction: async (tx) => {
+        const raw = await c.signer.signTransaction(tx);
+        returned.push(raw);
+        return raw;
+      },
+    };
+    let atPause: Record<string, string> = {};
+    const pause = async (at: HandPoint): Promise<void> => {
+      if (at === 'beforeBroadcast') atPause = journalBytes(folder);
+    };
+    const a = await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer, transport: chain, pause });
+    expect([c.signatures(), returned.length, chain.sent.length]).toEqual([1, 1, 1]);
+    const record = JSON.parse(atPause[`${HOLD}.1.sent`] ?? '{}') as Record<string, unknown>;
+    const kept = typeof record['raw'] === 'string' && isHex(record['raw']) ? record['raw'] : null;
+    expect({ keptHash: kept === null ? null : keccak256(kept), recorded: record['txHash'], signerReturned: kept === returned[0] }).toEqual({ keptHash: sentHash(a), recorded: sentHash(a), signerReturned: true });
+  });
+
+  it('a process stop before the broadcast: the complete record of the signed bytes and their hash stays, nothing is sent, and a second run signs nothing', async () => {
+    const folder = stateFolder();
+    saveState(folder, stateWith(HOLD));
+    const chain = new Chain();
+    const c = countedSigner();
+    const keeping = keepingSigner(c.signer);
+    const stop = async (at: HandPoint): Promise<void> => {
+      if (at === 'beforeBroadcast') throw new Error('the made-up stop before the broadcast');
+    };
+    await expect(cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer: keeping.signer, transport: chain, pause: stop })).rejects.toThrow('the made-up stop before the broadcast');
+    expect([c.signatures(), keeping.returned.length, chain.sent.length]).toEqual([1, 1, 0]);
+    const signed = keeping.returned[0];
+    if (signed === undefined) return;
+    expect(keptOf(readKeptTransaction(folder, HOLD, 1), signed)).toEqual({ kind: 'kept', txHash: keccak256(signed), bytesHash: keccak256(signed), signerReturned: true });
+    expect(readOperation(folder, HOLD)).toMatchObject({ kind: 'recorded', n: 1, txHash: keccak256(signed) });
+    expect(Object.keys(journalBytes(folder))).toEqual([`${HOLD}.1.claim`, `${HOLD}.1.sent`]);
+    const before = digestsOf(journalBytes(folder));
+    chain.read = (txHash) => factsOf(txHash ?? hashOf(0n), { kind: 'notFound' }, false);
+    expect(await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer: keeping.signer, transport: chain })).toMatchObject({ kind: 'refused', reason: 'operationOpen', n: 1 });
+    expect([c.signatures(), chain.sent.length]).toEqual([1, 0]);
+    expect(digestsOf(journalBytes(folder))).toEqual(before);
+  });
+
+  it('a record the journal cannot make: refused before the broadcast, its detail and every file of the state folder without the signed bytes, and the next run signs nothing', async () => {
+    const folder = stateFolder();
+    saveState(folder, stateWith(HOLD));
+    const chain = new Chain();
+    const c = countedSigner();
+    const keeping = keepingSigner(c.signer);
+    const operations = operationsFolder(folder);
+    const aside = join(folder, 'operations-aside');
+    const block = async (at: HandPoint): Promise<void> => {
+      if (at !== 'afterClaim') return;
+      renameSync(operations, aside);
+      writeFileSync(operations, 'a file where the journal folder was');
+    };
+    const a = await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer: keeping.signer, transport: chain, pause: block });
+    expect(a).toMatchObject({ kind: 'refused', reason: 'recordFailed', n: 1 });
+    expect([c.signatures(), keeping.returned.length, chain.sent.length]).toEqual([1, 1, 0]);
+    const signed = keeping.returned[0];
+    if (signed === undefined) return;
+    expect({ inDetail: a.kind === 'refused' && a.detail.includes(signed), files: filesHolding(folder, signed) }).toEqual({ inDetail: false, files: [] });
+    rmSync(operations);
+    renameSync(aside, operations);
+    expect(readOperation(folder, HOLD)).toMatchObject({ kind: 'claimed', n: 1 });
+    expect(await cancelHeld({ stateDir: folder, set: SET, account: ACCOUNT, signer: keeping.signer, transport: chain })).toMatchObject({ kind: 'refused', reason: 'operationOpen' });
+    expect([c.signatures(), chain.sent.length]).toEqual([1, 0]);
+  });
+});
+
+/** A signer that keeps each signed transaction it returns, so that a case can compare the journal's bytes with them. */
+function keepingSigner(signer: HandSigner): { signer: HandSigner; returned: Hex[] } {
+  const returned: Hex[] = [];
+  const signTransaction: HandSigner['signTransaction'] = async (tx) => {
+    const raw = await signer.signTransaction(tx);
+    returned.push(raw);
+    return raw;
+  };
+  return { signer: { address: signer.address, signTransaction }, returned };
+}
+
+/** Each journal file's bytes by their hash, so that two journals compare byte for byte and a failure prints no signed bytes. */
+function digestsOf(files: Record<string, string>): Record<string, Hex> {
+  return Object.fromEntries(Object.entries(files).map(([name, text]) => [name, keccak256(toHex(text))]));
+}
+
+/** A kept transaction's read, its bytes given by their hash and by whether they are the signer's, so that no failure prints them. */
+function keptOf(read: KeptRead, signed: Hex): Exclude<KeptRead, { kind: 'kept' }> | { kind: 'kept'; txHash: Hex; bytesHash: Hex; signerReturned: boolean } {
+  return read.kind === 'kept' ? { kind: 'kept', txHash: read.txHash, bytesHash: keccak256(read.raw), signerReturned: read.raw === signed } : read;
+}
+
+/** The files under a folder whose text holds the given signed bytes, by their path in it, so that a failure prints names alone. */
+function filesHolding(folder: string, signed: Hex): string[] {
+  return readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((name) => statSync(join(folder, name)).isFile() && readFileSync(join(folder, name), 'utf8').includes(signed));
+}

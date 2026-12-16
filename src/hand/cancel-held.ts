@@ -60,7 +60,7 @@ export type HandAnswer =
  * The hand step, shared by the command and the rig: the hold rechecked; its current operation, if any, judged from
  * the hand step's own read, so that a new operation is made only for no operation yet or one resolved final that did
  * not end the hold; the exclusive claim of the next operation's number, which one caller alone makes; the hold
- * rechecked under that claim; the `cancelAll` built, signed, and its hash recorded in the journal; and only then the
+ * rechecked under that claim; the `cancelAll` built, signed, and its signed bytes recorded with their hash in the journal; and only then the
  * one broadcast. A failed record sends nothing. A broadcast whose answer is unknown or refused leaves the same
  * recorded operation, and a second run refuses while it is not resolved.
  */
@@ -100,7 +100,7 @@ export async function cancelHeld(deps: HandDeps): Promise<HandAnswer> {
   if (facts.kind === 'incomplete') return refuse('buildIncomplete', hold.id, n, facts.detail);
   const raw = await signer.signTransaction(buildCancelAll(set, account, facts.facts));
   const txHash = keccak256(raw);
-  const recorded = record(stateDir, hold.id, n, txHash);
+  const recorded = record(stateDir, hold.id, n, txHash, raw);
   if (recorded.kind !== 'made') return refuse('recordFailed', hold.id, n, recorded.kind === 'taken' ? `operation ${n}'s transaction is already recorded` : `${recorded.detail} (${recorded.code ?? 'no code'})`);
 
   await pause('beforeBroadcast');

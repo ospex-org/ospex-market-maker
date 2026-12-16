@@ -144,6 +144,8 @@ A single long-running **worker** process. No HTTP surface. Runs locally (`ospex-
 
 This is **experimental software**, provided **without warranty**. Wagering and on-chain transactions carry **financial risk**, and there is **no profit guarantee** — odds accuracy, liquidity, settlement timing, RPC availability, and indexer latency are all best-effort. Nothing here is financial, legal, or tax advice; **you are responsible for compliance with the laws of your jurisdiction** and any tax/regulatory treatment — this software enforces no geofencing or KYC. **Dry-run first; start with tiny caps.** The MM never logs your private key, but when live it *will* submit transactions and move funds; approvals can be abused by buggy software — approve only what you'll risk, and audit with `ospex doctor` / `ospex approvals show`. An off-chain cancel pulls a quote from the order book but does **not** invalidate the signed payload — a taker holding it can still match it until it expires (≈2 minutes by default); for a hard stop use the on-chain kill (`killCancelOnChain: true`, costs gas). The full checklist is in **[`docs/OPERATOR_SAFETY.md`](docs/OPERATOR_SAFETY.md)**.
 
+**v3 hand-operation records.** The state folder's `operations` folder holds signed transactions kept by `v3 cancel-held`; whoever can read it can send them: the operator's own `cancelAll`, which spends its gas and its nonce and cancels its quotes, and nothing else.
+
 ## Development
 
 ```bash

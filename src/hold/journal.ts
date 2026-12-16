@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { bytesToHex, hexToBytes, isHex, keccak256, type Hex } from 'viem';
 
 import { isHash } from '../courier/read.js';
@@ -29,6 +29,15 @@ const RECORD_NAME = /^([0-9a-f]{32})\.([1-9]\d*)\.(claim|sent)$/;
 
 /** Random bytes in a temporary file's name. */
 const TEMPORARY_BYTES = 8;
+
+/** The mode of a folder this journal makes: its owner's alone. A folder that is already there keeps its own. */
+const FOLDER_MODE = 0o700;
+
+/** The platform on which a folder cannot be opened to be flushed. */
+const WINDOWS = 'win32';
+
+/** The folder in the state folder that marks each refused replay by its hash and reason, once. */
+export const REFUSALS_FOLDER = 'replay-refusals';
 
 /** An operation's claim: the hold it is bound to, its number under that hold, and the account, chain and contract it acts on. */
 const CLAIM_SPEC = { format: 'text', holdId: 'text', n: 'int', account: 'address', chainId: 'int', matching: 'address' } as const satisfies Spec;
@@ -196,16 +205,59 @@ export function readKeptTransaction(stateDir: string, holdId: string, n: number)
 /** What linking a record to its name did: made it, found the name taken, or failed. */
 export type LinkAnswer = { kind: 'made' } | { kind: 'taken' } | { kind: 'failed'; code: string | null; detail: string };
 
+/** What flushing folders did: each flushed, or the first that failed, named. */
+export type FlushAnswer = { kind: 'flushed' } | { kind: 'failed'; code: string | null; detail: string };
+
+/**
+ * Flushes each folder's entries, in order, so that a name linked in it is on the disk once this answers: each opened
+ * read-only, flushed and closed. The first that fails is the answer. On Windows a folder cannot be opened to flush, so
+ * this does nothing there: a record there is kept against the process stopping, not against the power failing.
+ */
+function flushFolders(folders: readonly string[]): FlushAnswer {
+  if (process.platform === WINDOWS) return { kind: 'flushed' };
+  for (const folder of folders) {
+    try {
+      const fd = openSync(folder, 'r');
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } catch (error) {
+      return { kind: 'failed', code: errorCode(error), detail: `${folder} could not be flushed` };
+    }
+  }
+  return { kind: 'flushed' };
+}
+
+/**
+ * The folders whose entries a link in a folder changed: the folder, and where `mkdirSync` made it, the parent of each
+ * folder it made, up to the parent of the first, which is the path it answers.
+ */
+function changedFolders(folder: string, made: string | undefined): string[] {
+  const folders = [folder];
+  if (made === undefined) return folders;
+  const first = resolve(made);
+  for (let dir = resolve(folder); dirname(dir) !== dir; dir = dirname(dir)) {
+    folders.push(dirname(dir));
+    if (dir === first) break;
+  }
+  return folders;
+}
+
 /**
  * Writes a record whole to a temporary file in the folder, flushed, then links it to its name with `fs.linkSync`,
- * which makes the name only if no file has it; then removes the temporary file. A name is never written over. A write,
- * flush or close that fails removes the temporary file it made, and its answer names the file where it is still there.
+ * which makes the name only if no file has it; then removes the temporary file, and flushes the folder and the parent
+ * of each folder it made, before it answers made. A name is never written over. A write, flush or close that fails
+ * removes the temporary file it made, and its answer names the file where it is still there. A folder flush that
+ * fails after the link answers failed, with the record linked.
  */
 function linkOnce(folder: string, name: string, text: string): LinkAnswer {
   const temporary = join(folder, `${name}.tmp-${process.pid}-${randomBytes(TEMPORARY_BYTES).toString('hex')}`);
   let opened = false;
+  let made: string | undefined;
   try {
-    mkdirSync(folder, { recursive: true });
+    made = mkdirSync(folder, { recursive: true, mode: FOLDER_MODE });
     const fd = openSync(temporary, 'wx', FILE_MODE);
     opened = true;
     try {
@@ -218,15 +270,19 @@ function linkOnce(folder: string, name: string, text: string): LinkAnswer {
     const left = opened && existsSync(temporary) ? `; its temporary file ${basename(temporary)} could not be removed` : '';
     return { kind: 'failed', code: errorCode(error), detail: `${name} could not be written in ${folder}${left}` };
   }
+  let linked: LinkAnswer;
   try {
     linkSync(temporary, join(folder, name));
-    return { kind: 'made' };
+    linked = { kind: 'made' };
   } catch (error) {
     const code = errorCode(error);
-    return code === 'EEXIST' ? { kind: 'taken' } : { kind: 'failed', code, detail: `${name} could not be linked in ${folder}` };
+    linked = code === 'EEXIST' ? { kind: 'taken' } : { kind: 'failed', code, detail: `${name} could not be linked in ${folder}` };
   } finally {
     removeTemporary(temporary);
   }
+  if (linked.kind !== 'made') return linked;
+  const flushed = flushFolders(changedFolders(folder, made));
+  return flushed.kind === 'flushed' ? linked : { kind: 'failed', code: flushed.code, detail: `${name} is linked in ${folder}, but ${flushed.detail}` };
 }
 
 /**
@@ -251,4 +307,18 @@ export function recordTransaction(stateDir: string, holdId: string, n: number, t
   const unbound = bytesUnbound(name, raw, txHash);
   if (unbound !== null) return { kind: 'failed', code: null, detail: unbound };
   return linkOnce(operationsFolder(stateDir), name, JSON.stringify(encodeShape(KEPT_SPEC, { format: KEPT_FORMAT, holdId, n, txHash, raw })));
+}
+
+/** Flushes the journal's folder and the state folder that holds it, before a kept transaction is sent again. */
+export function flushJournal(stateDir: string): FlushAnswer {
+  return flushFolders([operationsFolder(stateDir), stateDir]);
+}
+
+/**
+ * Marks a refused replay of a hash for a reason, once: of any number of marks of the same lowercase hash and reason,
+ * across runs and days, exactly one is made, and each other finds it taken. It holds the hash and the reason alone.
+ */
+export function markReplayRefusal(stateDir: string, txHash: Hex, reason: string): LinkAnswer {
+  const hash = txHash.toLowerCase();
+  return linkOnce(join(stateDir, REFUSALS_FOLDER), `${hash}.${reason}`, JSON.stringify({ txHash: hash, reason }));
 }

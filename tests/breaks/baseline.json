@@ -79,6 +79,6 @@
 {"id": "N3-10", "class": "red"},
 {"id": "N1-5c", "class": "red"},
 {"id": "N2-6", "class": "red"},
-{"id": "N6-16", "class": "survived"},
-{"id": "N6-17", "class": "survived"}
+{"id": "N6-16", "class": "red"},
+{"id": "N6-17", "class": "red"}
 ]}

@@ -7,7 +7,7 @@ import type { OperationRead } from '../hold/journal.js';
 import { HAND_STEP, judgeHold } from '../hold/release.js';
 import { budgetOf, capMessage, consumedSinceTrip, droppedAboveFinal, evaluateCap, freezeTrip, frozenRoom, isAdmittedAtCap, matchedTotal, type CapTrip } from '../policy/cap.js';
 import { filledByHash, filledFinal, fillIdentity, isReleased, keepsBound, lineBookAt, lineId, lineOfFill, lotFloor, minimumFillFor, remaining, sideRoom, withCandidate, type LineBook, type Reservation } from '../policy/ledger.js';
-import { checkMoney } from '../policy/money.js';
+import { checkMoney, type MoneyAnswer } from '../policy/money.js';
 import type { Fraction, Market, MarketPrice, MarketRefusal, ServedNumbers, SideIndex } from '../policy/price.js';
 import { chooseLowest, type TieAnswer, type Tied } from '../policy/tie.js';
 import { printLifecycle, type EventWriter } from '../records/index.js';
@@ -732,7 +732,7 @@ class PassWork {
    * version final, the relay registered, the header not behind the courier, no lost race at this header, no stop or
    * post on its market unanswered, the number inside any staleness ceiling, the floor at H, the size from the ledger
    * with every counted signature in it, the cap's admission and frozen room, and both money checks. The quote's event
-   * is on disk, and its reservation saved, before the next one is sized.
+   * is on disk, and its reservation saved, before the next one is sized. After the last, the money holds are reported.
    */
   async #signAll(r: ReadResult, wants: readonly Want[], trip: CapTrip | null): Promise<Signed[]> {
     const { settings, set, signer, writer, episodes } = this.#deps;
@@ -752,8 +752,9 @@ class PassWork {
     const capFills = this.state.fills.filter((f) => f.canonical).map((f) => ({ line: lineOfFill(f.fill), side: f.fill.makerPositionType === 0 ? (0 as const) : (1 as const), makerRisk: f.fill.makerRisk, blockNumber: f.fill.blockNumber }));
     const consumed = trip === null ? new Map<string, bigint>() : consumedSinceTrip(trip, capFills);
     const nowMs = this.#deps.now().getTime();
+    const checks: MoneyCheck[] = [];
     for (const want of wants) {
-      if (r.H.number < m.watermark) break;
+      if (r.H.number < m.watermark) return out;
       const lost = m.lostRace.get(sideKeyOf(want.line, want.side));
       if (lost !== undefined && r.H.number <= lost) continue;
       if (this.#marketPending(want.line)) continue;
@@ -782,18 +783,10 @@ class PassWork {
         if (frozen < stake) stake = frozen;
       }
       if (stake <= 0n || !keepsBound(book, want.side, stake, settings.directionalLimit)) continue;
-      const books = this.#books(r, counted).map((b) => (lineId(b.line) === lineId(want.line) ? withCandidate(b, want.side, stake) : b));
+      const books = withCandidates(this.#books(r, counted), [{ line: want.line, side: want.side, stake }]);
       const money = checkMoney(books, { balance: r.cut.balance, allowance: r.cut.allowance, reserve: settings.reserve });
-      if (money.kind === 'heldByBalance') {
-        episodes.held('balance', 'account', { need: money.need.toString(), reserve: money.reserve.toString(), balance: money.balance.toString() });
-        continue;
-      }
-      if (money.kind === 'heldByAllowance') {
-        episodes.held('allowance', 'account', { counted: money.counted.toString(), allowance: money.allowance.toString() });
-        continue;
-      }
-      episodes.released('balance', 'account');
-      episodes.released('allowance', 'account');
+      checks.push({ line: want.line, side: want.side, stake, answer: money });
+      if (money.kind !== 'fits') continue;
       const order: OspexOrder = {
         account: getAddress(settings.account),
         gameId: want.line.gameId,
@@ -846,7 +839,31 @@ class PassWork {
       m.signatures.set(lower(hash), { order, signature });
       out.push({ stored, order, signature });
     }
+    this.#reportMoney(r, checks);
     return out;
+  }
+
+  /**
+   * The money holds, once a pass, after its last money check. The balance is held where the pass refused a candidate
+   * for it, and clear where it checked one and refused none; the allowance likewise, over the candidates that reached
+   * its check. A pass that checked no candidate reports neither. A held line's numbers are the money check's over every
+   * counted signature with every refused candidate added; the allowance's are read with the balance set to that need
+   * and the reserve, so that its check is reached. Each held event keeps the answer of the first candidate refused.
+   */
+  #reportMoney(r: ReadResult, checks: readonly MoneyCheck[]): void {
+    const { settings, episodes } = this.#deps;
+    if (checks.length === 0) return;
+    const answers = checks.map((c) => c.answer);
+    const byBalance = answers.find((a) => a.kind === 'heldByBalance');
+    const byAllowance = answers.find((a) => a.kind === 'heldByAllowance');
+    const books = withCandidates(this.#books(r, this.#counted()), checks.filter((c) => c.answer.kind !== 'fits'));
+    const money = { balance: r.cut.balance, allowance: r.cut.allowance, reserve: settings.reserve };
+    const ofPass = checkMoney(books, money);
+    const drawn = ofPass.kind === 'heldByBalance' ? checkMoney(books, { ...money, balance: ofPass.need + ofPass.reserve }) : ofPass;
+    if (byBalance !== undefined && ofPass.kind === 'heldByBalance') episodes.held('balance', 'account', { need: byBalance.need.toString(), reserve: byBalance.reserve.toString(), balance: byBalance.balance.toString() }, { ...ofPass, account: settings.account });
+    if (byBalance === undefined) episodes.released('balance', 'account', { balance: r.cut.balance });
+    if (byAllowance !== undefined && drawn.kind === 'heldByAllowance') episodes.held('allowance', 'account', { counted: byAllowance.counted.toString(), allowance: byAllowance.allowance.toString() }, drawn);
+    if (byAllowance === undefined && answers.some((a) => a.kind !== 'heldByBalance')) episodes.released('allowance', 'account', { allowance: r.cut.allowance });
   }
 
   /**
@@ -891,6 +908,23 @@ class PassWork {
     }
     return posted;
   }
+}
+
+/** A quote the pass would sign: its line, its side and its stake. */
+interface Candidate {
+  line: LineKey;
+  side: SideIndex;
+  stake: bigint;
+}
+
+/** A candidate the money checks were run on, with their answer. */
+interface MoneyCheck extends Candidate {
+  answer: MoneyAnswer;
+}
+
+/** The books with each candidate's stake counted on its line's side. */
+function withCandidates(books: readonly LineBook[], candidates: readonly Candidate[]): LineBook[] {
+  return books.map((b) => candidates.reduce((book, c) => (lineId(c.line) === lineId(b.line) ? withCandidate(book, c.side, c.stake) : book), b));
 }
 
 /** A clean shutdown: every live quote stopped, in stops of at most a hundred, each answer recorded; the locks stay. */

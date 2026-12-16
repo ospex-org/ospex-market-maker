@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { pad, toEventSelector, type Abi, type Address, type Hex } from 'viem';
+import { pad, parseUnits, toEventSelector, type Abi, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { CENT, openReleased, ownOn, postsArrived, startMakerRig, type EventLine, type MakerOnRig, type MakerRig } from './maker.js';
@@ -162,10 +162,10 @@ describe('the balance and the approval', () => {
     const afterStart = readReports(reports).slice(atStart.length);
     console.log(`# the hold: ${JSON.stringify(heldLines)}; the report command's lines at the start ${JSON.stringify(atStart)}, while held ${JSON.stringify(whileHeld)}, at the end ${JSON.stringify(afterStart)}; reported ${JSON.stringify(reported)}`);
     expect(heldLines).toEqual([expect.objectContaining({ hold: 'balance', key: 'account', reserve: RESERVE.toString(), balance: (200_000n + RESERVE - NIGHT_FEES).toString() })]);
-    expect(whileHeld).toEqual([['held', 'balance: account']]);
+    expect(whileHeld).toEqual([['held', `balance: holding back quotes. The wallet has 0.249 USDC. Everything it wants out could take 0.4, and 0.05 is kept in reserve. Send 0.201 USDC or more to ${mr.account}. The held quotes go out by themselves.`]]);
     expect(afterStart).toEqual([
-      ['held', 'balance: account'],
-      ['released', 'balance: account'],
+      ['held', `balance: holding back quotes. The wallet has 0.249 USDC. Everything it wants out could take 0.4, and 0.05 is kept in reserve. Send 0.201 USDC or more to ${mr.account}. The held quotes go out by themselves.`],
+      ['released', 'balance: signing again. The wallet has 0.45 USDC.'],
     ]);
     expect(reported).toEqual([expect.objectContaining({ report: 'held', status: 0 }), expect.objectContaining({ report: 'released', status: 0 })]);
     expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.spread)).toHaveLength(2);
@@ -404,3 +404,62 @@ function signedAndPosted(maker: MakerOnRig, from: Mark, gameId: bigint, where: W
   const signed = mr.events(maker).slice(from.lines).filter((e) => e.kind === 'quoteSigned' && on(e.order)).length;
   return { signed, posts: postsArrived(mr, from.arrived, { gameId, ...where }) };
 }
+
+describe("the money holds' reports, read back from the report command", () => {
+  /** The rig's coin's decimals. */
+  const COIN_DECIMALS = 6;
+  /** The second game held: its spread and total, a dime a side, with the first game's quotes out, could take 0.4. */
+  const BALANCE_LINE = (account: Address): string => `balance: holding back quotes. The wallet has 0.249 USDC. Everything it wants out could take 0.4, and 0.05 is kept in reserve. Send 0.201 USDC or more to ${account}. The held quotes go out by themselves.`;
+
+  it('a balance hold is reported with the numbers of the pass and the account whole; one unit less than the amount it names: still held, the spread signed and the total not, nothing reported; exactly that amount: released at the balance the pass read, no held, the total signed', async () => {
+    const reports = join(mkdtempSync(join(tmpdir(), 'mm-money-reports-')), 'reports.txt');
+    await mr.tiedGame({ odds: { moneyline: null } });
+    await setWallet(200_000n + RESERVE);
+    const maker = await openReleased(mr, { reserve: '0.05', reportCommand: [process.execPath, '-e', RECORD_REPORT, reports] });
+    const atStart = readReports(reports).length;
+
+    const second = await mr.tiedGame({ odds: { moneyline: null } });
+    await setWallet(200_000n + RESERVE - NIGHT_FEES);
+    await maker.pass();
+    const whileHeld = readReports(reports).slice(atStart);
+    const short = parseUnits(/Send (\S+) USDC/.exec(whileHeld[0]?.[1] ?? '')?.[1] ?? 'none', COIN_DECIMALS);
+    await mr.rig.write(mr.rig.accounts.stranger, coin().to, coin().abi, 'transfer', [mr.account, short - 1n]);
+    const under = mark(maker);
+    await maker.pass();
+    const whileUnder = readReports(reports).slice(atStart + whileHeld.length);
+    const signedUnder = [mr.rig.addresses.spread, mr.rig.addresses.total].map((scorer) => signedAndPosted(maker, under, second.gameId, { scorer }).signed);
+    await mr.rig.write(mr.rig.accounts.stranger, coin().to, coin().abi, 'transfer', [mr.account, 1n]);
+    const exactly = mark(maker);
+    await maker.pass();
+    const afterSending = readReports(reports).slice(atStart + whileHeld.length + whileUnder.length);
+    console.log(`# the report command's lines while held ${JSON.stringify(whileHeld)}, one unit under ${JSON.stringify(whileUnder)}, after sending ${JSON.stringify(afterSending)}`);
+    expect(whileHeld).toEqual([['held', BALANCE_LINE(mr.account)]]);
+    expect(whileUnder).toEqual([]);
+    expect(afterSending).toEqual([['released', 'balance: signing again. The wallet has 0.45 USDC.']]);
+    expect(signedUnder).toEqual([2, 0]);
+    expect(signedAndPosted(maker, exactly, second.gameId, { scorer: mr.rig.addresses.total }).signed).toBe(2);
+    expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.total)).toHaveLength(2);
+  });
+
+  it('an allowance hold is reported with what everything the pass wants out could draw; the approval raised to exactly that: released at the approval the pass read, and the second game quoted', async () => {
+    const reports = join(mkdtempSync(join(tmpdir(), 'mm-money-reports-')), 'reports.txt');
+    await mr.rig.write(mr.rig.accounts.deployer, coin().to, coin().abi, 'mint', [mr.account, 1_000_000n]);
+    await mr.tiedGame({ odds: { moneyline: null } });
+    const maker = await openReleased(mr, { reportCommand: [process.execPath, '-e', RECORD_REPORT, reports] });
+    const atStart = readReports(reports).length;
+
+    const second = await mr.tiedGame({ odds: { moneyline: null } });
+    await setApproval(450_000n);
+    await maker.pass();
+    const whileHeld = readReports(reports).slice(atStart);
+    const counted = parseUnits(/Raise the approval to (\S+) USDC/.exec(whileHeld[0]?.[1] ?? '')?.[1] ?? 'none', COIN_DECIMALS);
+    await setApproval(counted);
+    const raised = mark(maker);
+    await maker.pass();
+    const afterRaising = readReports(reports).slice(atStart + whileHeld.length);
+    console.log(`# the report command's lines while held ${JSON.stringify(whileHeld)}, after raising ${JSON.stringify(afterRaising)}`);
+    expect(whileHeld).toEqual([['held', 'allowance: holding back quotes. Everything it wants out could draw 0.8 USDC and the approval has 0.45 left. Raise the approval to 0.8 USDC or more. The held quotes go out by themselves.']]);
+    expect(afterRaising).toEqual([['released', 'allowance: signing again. The approval has 0.8 USDC left.']]);
+    expect(signedAndPosted(maker, raised, second.gameId).signed).toBe(4);
+  });
+});

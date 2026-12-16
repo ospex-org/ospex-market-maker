@@ -1002,4 +1002,60 @@ describe('the money holds: held and released once a pass at most, after its last
       ['released', 'balance: signing again. The wallet has 0.15 USDC.'],
     ]);
   });
+
+  /** Away filled for 60,000, profit 50,000: home's dime draws 100,000 alone, away's room of 40,000 draws 40,000. */
+  const AWAY_FILL: Filled = { side: 1, risk: 60_000n, profit: 50_000n };
+  /** Both quotes together could draw 0.14, over an approval of 0.075. */
+  const ALLOWANCE_LINE = 'allowance: holding back quotes. Everything it wants out could draw 0.14 USDC and the approval has 0.075 left. Raise the approval to 0.14 USDC or more. The held quotes go out by themselves.';
+
+  it('a pass whose approval refuses home and lets away through: the allowance held once with the draw of both; the approval raised to exactly that draw: both signed, released once', async () => {
+    const money = { reserve: RESERVE, allowance: 75_000n };
+    const r = rigWith(AWAY_FILL, money);
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'), refusedPost('TOO_MANY_QUOTES'));
+    const first = await r.pass();
+    const second = await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(r.reports()).toEqual([['held', ALLOWANCE_LINE]]);
+    money.allowance = 140_000n;
+    const raised = await r.pass({ H: 1002n, hTime: H_TIME + 4n });
+    expect([first.signed, second.signed, raised.signed]).toEqual([1, 1, 2]);
+    expect(r.reports()).toEqual([
+      ['held', ALLOWANCE_LINE],
+      ['released', 'allowance: signing again. The approval has 0.14 USDC left.'],
+    ]);
+  });
+
+  it('a pass that refuses home for the balance and away for the approval: each held once, the approval at the draw of both; a pass whose every candidate the balance refuses ends neither; a pass that refuses none releases both', async () => {
+    const money = { reserve: RESERVE, allowance: 75_000n };
+    const r = rigWith(HOME_FILL, money);
+    const both = await r.pass({ balance: SHORT_WALLET });
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['held', ALLOWANCE_LINE],
+    ]);
+    money.allowance = AMPLE;
+    const empty = await r.pass({ H: 1001n, hTime: H_TIME + 2n, balance: 0n });
+    expect(r.reports()).toHaveLength(2);
+    const clear = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 10_000_000n });
+    expect([both.signed, empty.signed, clear.signed]).toEqual([0, 0, 2]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['held', ALLOWANCE_LINE],
+      ['released', 'balance: signing again. The wallet has 10 USDC.'],
+      ['released', 'allowance: signing again. The approval has 1000 USDC left.'],
+    ]);
+  });
+
+  it('a pass that stops at a header behind the courier block checks no candidate: it ends no hold, whatever the balance; the next pass that refuses none ends it', async () => {
+    const r = rigWith(HOME_FILL, { reserve: RESERVE, allowance: AMPLE });
+    const first = await r.pass({ balance: SHORT_WALLET });
+    const behind = await r.pass({ balance: 10_000_000n });
+    const after = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 10_000_000n });
+    expect([first.signed, behind.kind, after.signed]).toEqual([1, 'incomplete', 1]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['not working', "chain: the header 1000 is behind the last header 1000 or the courier's block 1001"],
+      ['working', 'chain'],
+      ['released', 'balance: signing again. The wallet has 10 USDC.'],
+    ]);
+  });
 });

@@ -458,7 +458,7 @@ describe("the money holds' reports, read back from the report command", () => {
     await maker.pass();
     const afterRaising = readReports(reports).slice(atStart + whileHeld.length);
     console.log(`# the report command's lines while held ${JSON.stringify(whileHeld)}, after raising ${JSON.stringify(afterRaising)}`);
-    expect(whileHeld).toEqual([['held', 'allowance: holding back quotes. Everything it wants out could draw 0.8 USDC and the approval has 0.45 left. Raise the approval to 0.8 USDC or more. The held quotes go out by themselves.']]);
+    expect(whileHeld).toEqual([['held', "allowance: holding back quotes. Everything it wants out could draw 0.8 USDC and the approval has 0.45 left. Raise the approval to 0.8 USDC or more with the by-hand tool's approve command. The held quotes go out by themselves."]]);
     expect(afterRaising).toEqual([['released', 'allowance: no longer holding back quotes. The approval has 0.8 USDC left.']]);
     expect(signedAndPosted(maker, raised, second.gameId).signed).toBe(4);
   });

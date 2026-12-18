@@ -34,7 +34,7 @@ function balanceHeldLine(m: BalanceHeld): string {
 
 /** A held allowance's line: what all it wants out could draw, what the approval has left, and what to raise it to. */
 function allowanceHeldLine(m: AllowanceHeld): string {
-  return `allowance: holding back quotes. Everything it wants out could draw ${formatUSDC(m.counted)} USDC and the approval has ${formatUSDC(m.allowance)} left. Raise the approval to ${formatUSDC(m.counted)} USDC or more. The held quotes go out by themselves.`;
+  return `allowance: holding back quotes. Everything it wants out could draw ${formatUSDC(m.counted)} USDC and the approval has ${formatUSDC(m.allowance)} left. Raise the approval to ${formatUSDC(m.counted)} USDC or more with the by-hand tool's approve command. The held quotes go out by themselves.`;
 }
 
 /** A released hold's line, with the balance or the approval that the pass read. */

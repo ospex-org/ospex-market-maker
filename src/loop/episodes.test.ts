@@ -192,7 +192,7 @@ describe("the money holds' reports", () => {
     episodes.held('allowance', 'account', { counted: '9000000', allowance: '7250000' }, { kind: 'heldByAllowance', counted: 12_000_000n, allowance: 7_250_000n });
     episodes.released('allowance', 'account', { allowance: 12_000_001n });
     expect(report.read()).toEqual([
-      ['held', 'allowance: holding back quotes. Everything it wants out could draw 12 USDC and the approval has 7.25 left. Raise the approval to 12 USDC or more. The held quotes go out by themselves.'],
+      ['held', "allowance: holding back quotes. Everything it wants out could draw 12 USDC and the approval has 7.25 left. Raise the approval to 12 USDC or more with the by-hand tool's approve command. The held quotes go out by themselves."],
       ['released', 'allowance: no longer holding back quotes. The approval has 12.000001 USDC left.'],
     ]);
     expect(read().filter((e) => e.kind === 'held')).toEqual([

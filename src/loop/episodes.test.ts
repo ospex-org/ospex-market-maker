@@ -144,7 +144,7 @@ describe("the money holds' reports", () => {
     episodes.held('balance', 'account', { need: '3250000', reserve: '1000000', balance: '2000001' }, balanceHeldAt(2_000_001n));
     episodes.released('balance', 'account', { balance: 15_000_000n });
     episodes.released('balance', 'account', { balance: 16_000_000n });
-    expect(report.read().slice(1)).toEqual([['released', 'balance: signing again. The wallet has 15 USDC.']]);
+    expect(report.read().slice(1)).toEqual([['released', 'balance: no longer holding back quotes. The wallet has 15 USDC.']]);
     expect(read().filter((e) => e.kind === 'held')).toEqual([
       { at: '2026-12-02T01:46:00.000Z', kind: 'held', hold: 'balance', key: 'account', state: 'held', need: '3250000', reserve: '1000000', balance: '2000001' },
       { at: '2026-12-02T01:46:00.000Z', kind: 'held', hold: 'balance', key: 'account', state: 'released' },
@@ -193,7 +193,7 @@ describe("the money holds' reports", () => {
     episodes.released('allowance', 'account', { allowance: 12_000_001n });
     expect(report.read()).toEqual([
       ['held', 'allowance: holding back quotes. Everything it wants out could draw 12 USDC and the approval has 7.25 left. Raise the approval to 12 USDC or more. The held quotes go out by themselves.'],
-      ['released', 'allowance: signing again. The approval has 12.000001 USDC left.'],
+      ['released', 'allowance: no longer holding back quotes. The approval has 12.000001 USDC left.'],
     ]);
     expect(read().filter((e) => e.kind === 'held')).toEqual([
       { at: '2026-12-02T01:46:00.000Z', kind: 'held', hold: 'allowance', key: 'account', state: 'held', counted: '9000000', allowance: '7250000' },

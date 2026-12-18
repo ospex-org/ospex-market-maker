@@ -39,7 +39,7 @@ function allowanceHeldLine(m: AllowanceHeld): string {
 
 /** A released hold's line, with the balance or the approval that the pass read. */
 function releasedLine(read: { balance: bigint } | { allowance: bigint }): string {
-  return 'balance' in read ? `balance: signing again. The wallet has ${formatUSDC(read.balance)} USDC.` : `allowance: signing again. The approval has ${formatUSDC(read.allowance)} USDC left.`;
+  return 'balance' in read ? `balance: no longer holding back quotes. The wallet has ${formatUSDC(read.balance)} USDC.` : `allowance: no longer holding back quotes. The approval has ${formatUSDC(read.allowance)} USDC left.`;
 }
 
 /** The kind a report is sent under: the report command's first argument after its own. */

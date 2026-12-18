@@ -982,7 +982,7 @@ describe('the money holds: held and released once a pass at most, after its last
     expect([first.signed, second.signed, clear.signed]).toEqual([1, 1, 2]);
     expect(r.reports()).toEqual([
       ['held', HELD_LINE],
-      ['released', 'balance: signing again. The wallet has 10 USDC.'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
     ]);
   });
 
@@ -999,7 +999,7 @@ describe('the money holds: held and released once a pass at most, after its last
     expect([short, under.signed, exactly.signed]).toEqual([25_000n, 1, 2]);
     expect(r.reports()).toEqual([
       ['held', HELD_LINE],
-      ['released', 'balance: signing again. The wallet has 0.15 USDC.'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 0.15 USDC.'],
     ]);
   });
 
@@ -1020,7 +1020,7 @@ describe('the money holds: held and released once a pass at most, after its last
     expect([first.signed, second.signed, raised.signed]).toEqual([1, 1, 2]);
     expect(r.reports()).toEqual([
       ['held', ALLOWANCE_LINE],
-      ['released', 'allowance: signing again. The approval has 0.14 USDC left.'],
+      ['released', 'allowance: no longer holding back quotes. The approval has 0.14 USDC left.'],
     ]);
   });
 
@@ -1040,8 +1040,8 @@ describe('the money holds: held and released once a pass at most, after its last
     expect(r.reports()).toEqual([
       ['held', HELD_LINE],
       ['held', ALLOWANCE_LINE],
-      ['released', 'balance: signing again. The wallet has 10 USDC.'],
-      ['released', 'allowance: signing again. The approval has 1000 USDC left.'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
+      ['released', 'allowance: no longer holding back quotes. The approval has 1000 USDC left.'],
     ]);
   });
 
@@ -1055,7 +1055,7 @@ describe('the money holds: held and released once a pass at most, after its last
       ['held', HELD_LINE],
       ['not working', "chain: the header 1000 is behind the last header 1000 or the courier's block 1001"],
       ['working', 'chain'],
-      ['released', 'balance: signing again. The wallet has 10 USDC.'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
     ]);
   });
 });

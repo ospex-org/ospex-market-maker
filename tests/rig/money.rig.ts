@@ -165,7 +165,7 @@ describe('the balance and the approval', () => {
     expect(whileHeld).toEqual([['held', `balance: holding back quotes. The wallet has 0.249 USDC. Everything it wants out could take 0.4, and 0.05 is kept in reserve. Send 0.201 USDC or more to ${mr.account}. The held quotes go out by themselves.`]]);
     expect(afterStart).toEqual([
       ['held', `balance: holding back quotes. The wallet has 0.249 USDC. Everything it wants out could take 0.4, and 0.05 is kept in reserve. Send 0.201 USDC or more to ${mr.account}. The held quotes go out by themselves.`],
-      ['released', 'balance: signing again. The wallet has 0.45 USDC.'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 0.45 USDC.'],
     ]);
     expect(reported).toEqual([expect.objectContaining({ report: 'held', status: 0 }), expect.objectContaining({ report: 'released', status: 0 })]);
     expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.spread)).toHaveLength(2);
@@ -435,7 +435,7 @@ describe("the money holds' reports, read back from the report command", () => {
     console.log(`# the report command's lines while held ${JSON.stringify(whileHeld)}, one unit under ${JSON.stringify(whileUnder)}, after sending ${JSON.stringify(afterSending)}`);
     expect(whileHeld).toEqual([['held', BALANCE_LINE(mr.account)]]);
     expect(whileUnder).toEqual([]);
-    expect(afterSending).toEqual([['released', 'balance: signing again. The wallet has 0.45 USDC.']]);
+    expect(afterSending).toEqual([['released', 'balance: no longer holding back quotes. The wallet has 0.45 USDC.']]);
     expect(signedUnder).toEqual([2, 0]);
     expect(signedAndPosted(maker, exactly, second.gameId, { scorer: mr.rig.addresses.total }).signed).toBe(2);
     expect(ownOn(mr, await mr.book(second.gameId), mr.rig.addresses.total)).toHaveLength(2);
@@ -459,7 +459,7 @@ describe("the money holds' reports, read back from the report command", () => {
     const afterRaising = readReports(reports).slice(atStart + whileHeld.length);
     console.log(`# the report command's lines while held ${JSON.stringify(whileHeld)}, after raising ${JSON.stringify(afterRaising)}`);
     expect(whileHeld).toEqual([['held', 'allowance: holding back quotes. Everything it wants out could draw 0.8 USDC and the approval has 0.45 left. Raise the approval to 0.8 USDC or more. The held quotes go out by themselves.']]);
-    expect(afterRaising).toEqual([['released', 'allowance: signing again. The approval has 0.8 USDC left.']]);
+    expect(afterRaising).toEqual([['released', 'allowance: no longer holding back quotes. The approval has 0.8 USDC left.']]);
     expect(signedAndPosted(maker, raised, second.gameId).signed).toBe(4);
   });
 });

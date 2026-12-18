@@ -1006,7 +1006,7 @@ describe('the money holds: held and released once a pass at most, after its last
   /** Away filled for 60,000, profit 50,000: home's dime draws 100,000 alone, away's room of 40,000 draws 40,000. */
   const AWAY_FILL: Filled = { side: 1, risk: 60_000n, profit: 50_000n };
   /** Both quotes together could draw 0.14, over an approval of 0.075. */
-  const ALLOWANCE_LINE = 'allowance: holding back quotes. Everything it wants out could draw 0.14 USDC and the approval has 0.075 left. Raise the approval to 0.14 USDC or more. The held quotes go out by themselves.';
+  const ALLOWANCE_LINE = "allowance: holding back quotes. Everything it wants out could draw 0.14 USDC and the approval has 0.075 left. Raise the approval to 0.14 USDC or more with the by-hand tool's approve command. The held quotes go out by themselves.";
 
   it('a pass whose approval refuses home and lets away through: the allowance held once with the draw of both; the approval raised to exactly that draw: both signed, released once', async () => {
     const money = { reserve: RESERVE, allowance: 75_000n };

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { orderHash, packNonce, type OspexOrder } from '@ospex/rules';
-import { getAddress, keccak256, toBytes, type Address, type Hex } from 'viem';
+import { getAddress, keccak256, parseUnits, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -928,5 +928,134 @@ describe('a fill’s line: the reading the pass first observed for it', () => {
     const fill = fillOn(GAME, 2, 22);
     const { lines, saved } = recordedWithOdds([{ gameId: GAME, answer: spreadAnswer(-115, -105) }], [fill]);
     expect([lines.get(fill.orderHash)?.firstObserved, lines.size, saved?.cursor.next]).toEqual([{ passAt: FILL_PASS_AT.toISOString(), unavailable: 'marketUnknown' }, 1, FILL_NEXT]);
+  });
+});
+
+/** A position of the case's own on one side of the spread at -6.5: its risk and its profit. */
+interface Filled {
+  side: 0 | 1;
+  risk: bigint;
+  profit: bigint;
+}
+
+/**
+ * A rig whose cut holds a position on one side of the spread at -6.5, a reserve, and the approval that `money` holds
+ * when the pass reads.
+ */
+function rigWith(filled: Filled, money: { reserve: bigint; allowance: bigint }): Rig {
+  const r = rig();
+  r.deps.settings = { ...r.deps.settings, reserve: money.reserve };
+  const read = r.deps.read;
+  r.deps.read = async (input, started) => {
+    const outcome = await read(input, started);
+    if (outcome.kind !== 'read') return outcome;
+    const { cut } = outcome.result;
+    const onSide = (side: 0 | 1): { risk?: bigint; profit?: bigint } => (side === filled.side ? { risk: filled.risk, profit: filled.profit } : {});
+    const lines = cut.lines.map((l): typeof l => ({ ...l, positions: [{ ...l.positions[0], ...onSide(0) }, { ...l.positions[1], ...onSide(1) }] }));
+    return { ...outcome, result: { ...outcome.result, cut: { ...cut, allowance: money.allowance, lines } } };
+  };
+  return r;
+}
+
+describe('the money holds: held and released once a pass at most, after its last money check, with the numbers of the pass', () => {
+  const RESERVE = 50_000n;
+  const AMPLE = 1_000_000_000n;
+  /**
+   * Home filled for 60,000, profit 50,000: home's room is 40,000, and its quote with the fill could take 100,000; away's
+   * dime alone could take 60,000, and both quotes together 100,000.
+   */
+  const HOME_FILL: Filled = { side: 0, risk: 60_000n, profit: 50_000n };
+  /** Under home's 100,000 and the reserve, and over away's 60,000 and the reserve. */
+  const SHORT_WALLET = 125_000n;
+  const HELD_LINE = `balance: holding back quotes. The wallet has 0.125 USDC. Everything it wants out could take 0.1, and 0.05 is kept in reserve. Send 0.025 USDC or more to ${ACCOUNT}. The held quotes go out by themselves.`;
+
+  it('a pass that refuses home and signs away after it: held once and no released; a second such pass: nothing; a pass that refuses neither: released once', async () => {
+    const r = rigWith(HOME_FILL, { reserve: RESERVE, allowance: AMPLE });
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'));
+    const first = await r.pass({ balance: SHORT_WALLET });
+    expect(r.reports()).toEqual([['held', HELD_LINE]]);
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'));
+    const second = await r.pass({ H: 1001n, hTime: H_TIME + 2n, balance: SHORT_WALLET });
+    expect(r.reports()).toEqual([['held', HELD_LINE]]);
+    const clear = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 10_000_000n });
+    await r.pass({ H: 1003n, hTime: H_TIME + 6n, balance: 10_000_000n });
+    expect([first.signed, second.signed, clear.signed]).toEqual([1, 1, 2]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
+    ]);
+  });
+
+  it('exactly the amount the held line names, sent: the next pass with the same candidates signs both, released and no held; one unit less: still held, nothing reported', async () => {
+    const r = rigWith(HOME_FILL, { reserve: RESERVE, allowance: AMPLE });
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'));
+    await r.pass({ balance: SHORT_WALLET });
+    expect(r.reports()).toEqual([['held', HELD_LINE]]);
+    const named = /Send (\S+) USDC/.exec(r.reports()[0]?.[1] ?? '')?.[1] ?? '';
+    const short = parseUnits(named, SET.coinDecimals);
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'));
+    const under = await r.pass({ H: 1001n, hTime: H_TIME + 2n, balance: SHORT_WALLET + short - 1n });
+    const exactly = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: SHORT_WALLET + short });
+    expect([short, under.signed, exactly.signed]).toEqual([25_000n, 1, 2]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['released', 'balance: no longer holding back quotes. The wallet has 0.15 USDC.'],
+    ]);
+  });
+
+  /** Away filled for 60,000, profit 50,000: home's dime draws 100,000 alone, away's room of 40,000 draws 40,000. */
+  const AWAY_FILL: Filled = { side: 1, risk: 60_000n, profit: 50_000n };
+  /** Both quotes together could draw 0.14, over an approval of 0.075. */
+  const ALLOWANCE_LINE = 'allowance: holding back quotes. Everything it wants out could draw 0.14 USDC and the approval has 0.075 left. Raise the approval to 0.14 USDC or more. The held quotes go out by themselves.';
+
+  it('a pass whose approval refuses home and lets away through: the allowance held once with the draw of both; the approval raised to exactly that draw: both signed, released once', async () => {
+    const money = { reserve: RESERVE, allowance: 75_000n };
+    const r = rigWith(AWAY_FILL, money);
+    r.script.posts.push(refusedPost('TOO_MANY_QUOTES'), refusedPost('TOO_MANY_QUOTES'));
+    const first = await r.pass();
+    const second = await r.pass({ H: 1001n, hTime: H_TIME + 2n });
+    expect(r.reports()).toEqual([['held', ALLOWANCE_LINE]]);
+    money.allowance = 140_000n;
+    const raised = await r.pass({ H: 1002n, hTime: H_TIME + 4n });
+    expect([first.signed, second.signed, raised.signed]).toEqual([1, 1, 2]);
+    expect(r.reports()).toEqual([
+      ['held', ALLOWANCE_LINE],
+      ['released', 'allowance: no longer holding back quotes. The approval has 0.14 USDC left.'],
+    ]);
+  });
+
+  it('a pass that refuses home for the balance and away for the approval: each held once, the approval at the draw of both; a pass whose every candidate the balance refuses ends neither; a pass that refuses none releases both', async () => {
+    const money = { reserve: RESERVE, allowance: 75_000n };
+    const r = rigWith(HOME_FILL, money);
+    const both = await r.pass({ balance: SHORT_WALLET });
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['held', ALLOWANCE_LINE],
+    ]);
+    money.allowance = AMPLE;
+    const empty = await r.pass({ H: 1001n, hTime: H_TIME + 2n, balance: 0n });
+    expect(r.reports()).toHaveLength(2);
+    const clear = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 10_000_000n });
+    expect([both.signed, empty.signed, clear.signed]).toEqual([0, 0, 2]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['held', ALLOWANCE_LINE],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
+      ['released', 'allowance: no longer holding back quotes. The approval has 1000 USDC left.'],
+    ]);
+  });
+
+  it('a pass that stops at a header behind the courier block checks no candidate: it ends no hold, whatever the balance; the next pass that refuses none ends it', async () => {
+    const r = rigWith(HOME_FILL, { reserve: RESERVE, allowance: AMPLE });
+    const first = await r.pass({ balance: SHORT_WALLET });
+    const behind = await r.pass({ balance: 10_000_000n });
+    const after = await r.pass({ H: 1002n, hTime: H_TIME + 4n, balance: 10_000_000n });
+    expect([first.signed, behind.kind, after.signed]).toEqual([1, 'incomplete', 1]);
+    expect(r.reports()).toEqual([
+      ['held', HELD_LINE],
+      ['not working', "chain: the header 1000 is behind the last header 1000 or the courier's block 1001"],
+      ['working', 'chain'],
+      ['released', 'balance: no longer holding back quotes. The wallet has 10 USDC.'],
+    ]);
   });
 });

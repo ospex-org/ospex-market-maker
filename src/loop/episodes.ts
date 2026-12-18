@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
 
+import type { Address } from 'viem';
+
 import { HAND_STEP } from '../hold/release.js';
+import type { MoneyAnswer } from '../policy/money.js';
 import { printLifecycle, type EventWriter } from '../records/index.js';
+import { formatUSDC } from '../taker/config.js';
 import { DAY_MS, REQUEST_TIMEOUT_MS } from './limits.js';
 
 /** What can stop working: the chain, the feed or the courier. */
@@ -12,6 +16,31 @@ export type Quiet = 'chain' | 'feed' | 'courier';
  * final, the relay not registered, or a number older than the staleness ceiling.
  */
 export type Hold = 'balance' | 'allowance' | 'floor' | 'budget' | 'version' | 'registration' | 'stale';
+
+/** The holds that are reported, each as its line with its numbers: the balance and the allowance. */
+type MoneyHold = 'balance' | 'allowance';
+
+/** What a balance hold's report is made from: the money check's answer over all the pass wants out, and the account. */
+export type BalanceHeld = Extract<MoneyAnswer, { kind: 'heldByBalance' }> & { account: Address };
+
+/** What an allowance hold's report is made from: the money check's answer over all the pass wants out. */
+export type AllowanceHeld = Extract<MoneyAnswer, { kind: 'heldByAllowance' }>;
+
+/** A held balance's line: what the wallet has, what all it wants out could take, the reserve, what to send where. */
+function balanceHeldLine(m: BalanceHeld): string {
+  const short = m.need + m.reserve - m.balance;
+  return `balance: holding back quotes. The wallet has ${formatUSDC(m.balance)} USDC. Everything it wants out could take ${formatUSDC(m.need)}, and ${formatUSDC(m.reserve)} is kept in reserve. Send ${formatUSDC(short)} USDC or more to ${m.account}. The held quotes go out by themselves.`;
+}
+
+/** A held allowance's line: what all it wants out could draw, what the approval has left, and what to raise it to. */
+function allowanceHeldLine(m: AllowanceHeld): string {
+  return `allowance: holding back quotes. Everything it wants out could draw ${formatUSDC(m.counted)} USDC and the approval has ${formatUSDC(m.allowance)} left. Raise the approval to ${formatUSDC(m.counted)} USDC or more. The held quotes go out by themselves.`;
+}
+
+/** A released hold's line, with the balance or the approval that the pass read. */
+function releasedLine(read: { balance: bigint } | { allowance: bigint }): string {
+  return 'balance' in read ? `balance: no longer holding back quotes. The wallet has ${formatUSDC(read.balance)} USDC.` : `allowance: no longer holding back quotes. The approval has ${formatUSDC(read.allowance)} USDC left.`;
+}
 
 /** The kind a report is sent under: the report command's first argument after its own. */
 export type ReportKind = 'not working' | 'working' | 'held' | 'released' | 'resumed' | 'start refused' | 'cap held' | 'cap released' | 'approval low';
@@ -66,18 +95,30 @@ export class Episodes {
     runReport(this.#command, 'working', what, this.#writer);
   }
 
-  /** A hold on one key: written when it begins, and once a day while it lasts; reported for the balance and the allowance. */
-  held(hold: Hold, key: string, detail: Record<string, unknown>): void {
+  /**
+   * A hold on one key: written when it begins, and once a day while it lasts. The balance and the allowance are also
+   * reported then, each as its line, with the numbers of the pass that finds it due; every other hold is not reported.
+   */
+  held(hold: 'balance', key: string, detail: Record<string, unknown>, money: BalanceHeld): void;
+  held(hold: 'allowance', key: string, detail: Record<string, unknown>, money: AllowanceHeld): void;
+  held(hold: Exclude<Hold, MoneyHold>, key: string, detail: Record<string, unknown>): void;
+  held(hold: Hold, key: string, detail: Record<string, unknown>, money?: BalanceHeld | AllowanceHeld): void {
     if (!this.#due(`hold:${hold}:${key}`)) return;
     this.#writer.write('held', { hold, key, state: 'held', ...detail });
-    if (hold === 'balance' || hold === 'allowance') runReport(this.#command, 'held', `${hold}: ${key}`, this.#writer);
+    if (money !== undefined) runReport(this.#command, 'held', money.kind === 'heldByBalance' ? balanceHeldLine(money) : allowanceHeldLine(money), this.#writer);
   }
 
-  /** A hold's end: written once, only after an episode. */
-  released(hold: Hold, key: string): void {
+  /**
+   * A hold's end: written once, only after an episode. The balance's and the allowance's are also reported, each as its
+   * line, with the balance or the approval that the same pass read; every other is not reported.
+   */
+  released(hold: 'balance', key: string, read: { balance: bigint }): void;
+  released(hold: 'allowance', key: string, read: { allowance: bigint }): void;
+  released(hold: Exclude<Hold, MoneyHold>, key: string): void;
+  released(hold: Hold, key: string, read?: { balance: bigint } | { allowance: bigint }): void {
     if (!this.#open.delete(`hold:${hold}:${key}`)) return;
     this.#writer.write('held', { hold, key, state: 'released' });
-    if (hold === 'balance' || hold === 'allowance') runReport(this.#command, 'released', `${hold}: ${key}`, this.#writer);
+    if (read !== undefined) runReport(this.#command, 'released', releasedLine(read), this.#writer);
   }
 
   /**

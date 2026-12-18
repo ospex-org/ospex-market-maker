@@ -170,7 +170,7 @@
     },
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "2314c7624ecbcec6328cb6b684fb273c1b9924d46df3952a2ebea61dbfbbda2a",
+     "beforeSha256": "4cc811d4ebb78d41d6bc2d1c20d5a68bb3fa7ebaee71090b6fa3119459a728ba",
      "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
    ],
@@ -479,7 +479,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:757"
+    "TS6133 src/loop/pass.ts:758"
    ],
    "witnesses": [
     {
@@ -790,13 +790,11 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "32a1abb234ae1dbb7b50ff09b0bd3a45eb46696c996c13cc8d0bce9181b12bee",
-     "afterSha256": "2c153142328626b6ea99dcb842f2d9ed439224f9122314b27e429cdc87084677"
+     "beforeSha256": "57696a89d595716dd8534967ca88e14ddd7610bc10dc91f4b892e3d7303faa2e",
+     "afterSha256": "cdc7618266540ef90ed6e6cbf4abfe9e34cd9fdaecb57665335980832918741f"
     }
    ],
-   "typecheck": [
-    "TS6133 src/loop/pass.ts:9"
-   ],
+   "typecheck": [],
    "witnesses": [
     {
      "file": "tests/rig/money.rig.ts",
@@ -1096,7 +1094,7 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "422ebcdbe0dcd0e44c96bd5346d9d82dbf139d019468345415567bb5352a42aa",
+     "beforeSha256": "48be7efc6aa5e98edf41567f9bbff6e7f56418859f3462edb18755f131bc821c",
      "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
    ],
@@ -1618,7 +1616,7 @@
       "src/records/wire.ts:69",
       "src/records/wire.ts:77",
       "src/telemetry/index.ts:264",
-      "src/loop/pass.ts:814",
+      "src/loop/pass.ts:813",
       "src/loop/pass.ts:377",
       "src/cli/v3/run.ts:112",
       "tests/rig/fills.rig.ts:96"
@@ -2182,6 +2180,49 @@
      "error": "AssertionError",
      "frames": [
       "src/hand/resend-held.test.ts:341"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N4-6",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "075bb0f2ad10f08616f4693403739f1ff3e6826be8ba9819e1c187cc3f8f598e",
+     "afterSha256": "55d8a7d206378979b7d3363ac6a68d015a74577fbd05bf68466190a61f590659"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "45240f381e52f0ce88f99cb88ece6a727ef5b4e842db3a06b25b5d0a7f0db5a7",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "892e3e8252b6af62011d1349ebb61cc1b9a5d964f96cbd7f73b9e340e3b791fc",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the money holds: held and released once a pass at most, after its last money check, with the numbers of the pass > a pass that refuses home and signs away after it: held once and no released; a second such pass: nothing; a pass that refuses neither: released once",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:979"
+     ]
+    },
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the money holds: held and released once a pass at most, after its last money check, with the numbers of the pass > a pass whose approval refuses home and lets away through: the allowance held once with the draw of both; the approval raised to exactly that draw: both signed, released once",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1017"
      ]
     }
    ]

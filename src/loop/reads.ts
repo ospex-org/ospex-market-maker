@@ -139,11 +139,12 @@ export type GameOddsRead = ReadResult['odds'][number];
  * tip for every line held, counted, named by the feed or named by a number kept for a chosen game, the fills from the
  * cursor to H, and each held fill's block against H's chain. Any read that fails makes the whole phase incomplete:
  * nothing partial is returned. Each game's odds are also given to `onOdds` as they are read, so that a number the feed
- * no longer shows is known even where the phase then ends incomplete, or never ends. While the maker holds, the hold's
- * recorded transaction is read last, by its hash, and its block walked against F's chain; that read failing is an answer
- * about the operation, not an incomplete phase. Each handed-off signature's Cross is read the same way after it, and
- * only one whose block is shown final is returned; a read that fails leaves it unreturned. A state with no fills read
- * yet reads from the deploy block.
+ * no longer shows is known even where the phase then ends incomplete, or never ends. They are given only once they are
+ * priced here: odds that the pricing throws on end this phase, and never reach the caller's own. While the maker holds,
+ * the hold's recorded transaction is read last, by its hash, and its block walked against F's chain; that read failing is
+ * an answer about the operation, not an incomplete phase. Each handed-off signature's Cross is read the same way after
+ * it, and only one whose block is shown final is returned; a read that fails leaves it unreturned. A state with no fills
+ * read yet reads from the deploy block.
  */
 export async function readPhase(input: ReadInput, clients: ReadClients, onOdds: (read: GameOddsRead) => void): Promise<ReadOutcome> {
   const { node, feed } = clients;
@@ -195,11 +196,11 @@ export async function readPhase(input: ReadInput, clients: ReadClients, onOdds: 
   const candidates: LineKey[] = [];
   for (const [key, gameId] of chosen) {
     const answer = await feed.gameOdds(key);
+    const priced = answer.kind === 'odds' ? priceGame(answer, input.marginBps) : [];
+    for (const price of priced) if (price.kind === 'priced') candidates.push(lineOfPrice(set, gameId, price));
     const read: GameOddsRead = { gameId, answer };
     odds.push(read);
     onOdds(read);
-    if (answer.kind !== 'odds') continue;
-    for (const price of priceGame(answer, input.marginBps)) if (price.kind === 'priced') candidates.push(lineOfPrice(set, gameId, price));
   }
 
   const chosenGames = new Set(chosen.values());

@@ -641,7 +641,7 @@
     {
      "target": "src/loop/markets.ts",
      "beforeSha256": "a60f7bd9a956716fd412140868a5d71441856cda4eb6fc3210e732d9ebce0e39",
-     "afterSha256": "cea617518a98a07bd2bcee786ca55ccdc3d0137b4842f71e43ccf10e1f77e213"
+     "afterSha256": "bd0d9ba8dccc0366f41c2fa6f9f7e130722135f58f57f305cf657f86dc497965"
     }
    ],
    "typecheck": [],

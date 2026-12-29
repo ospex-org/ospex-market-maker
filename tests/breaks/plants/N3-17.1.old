@@ -1,0 +1,2 @@
+        const id = marketIdOf(gameId, p.market);
+        const read = answer[p.market];

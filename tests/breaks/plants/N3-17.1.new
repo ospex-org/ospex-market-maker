@@ -1,0 +1,3 @@
+        if (p.kind === 'refused' && p.reason !== 'NUMBERS_MISSING') continue;
+        const id = marketIdOf(gameId, p.market);
+        const read = answer[p.market];

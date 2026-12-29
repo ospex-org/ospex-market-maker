@@ -1,0 +1,1 @@
+    return settings.stalenessCeilingSeconds !== null && ageSecondsOf(seen, now().getTime()) < 0;

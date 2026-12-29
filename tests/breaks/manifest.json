@@ -409,7 +409,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:726"
+    "TS6133 src/loop/pass.ts:885"
    ],
    "witnesses": [
     {
@@ -461,7 +461,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:441"
+    "TS6133 src/loop/pass.ts:607"
    ],
    "witnesses": []
   },
@@ -479,7 +479,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:758"
+    "TS6133 src/loop/pass.ts:918"
    ],
    "witnesses": [
     {
@@ -561,8 +561,8 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:538",
-    "TS6133 src/loop/pass.ts:539"
+    "TS6133 src/loop/pass.ts:704",
+    "TS6133 src/loop/pass.ts:705"
    ],
    "witnesses": [
     {
@@ -970,7 +970,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:486"
+    "TS2367 src/loop/pass.ts:652"
    ],
    "witnesses": [
     {
@@ -1022,7 +1022,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:484"
+    "TS6133 src/loop/pass.ts:650"
    ],
    "witnesses": [
     {
@@ -1324,7 +1324,8 @@
   },
   {
    "id": "N6-14",
-   "notRun": "Redundant by design: the operation lives in the hold's own journal, which the maker's whole-state write does not hold, so no single fault reaches it."
+   "notRun": "Redundant by design: the operation lives in the hold's own journal, which the maker's whole-state write does not hold, so no single fault reaches it.",
+   "typecheck": []
   },
   {
    "id": "N6-15",
@@ -1505,7 +1506,7 @@
     }
    ],
    "typecheck": [
-    "TS2345 src/loop/pass.ts:349"
+    "TS2345 src/loop/pass.ts:361"
    ],
    "witnesses": []
   },
@@ -1605,7 +1606,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:740"
+    "TS6133 src/loop/pass.ts:900"
    ],
    "witnesses": [
     {
@@ -1877,7 +1878,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:486"
+    "TS2367 src/loop/pass.ts:652"
    ],
    "witnesses": [
     {
@@ -2033,15 +2034,15 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "6e233d86b8007646f9a530d71bdfee258960e65be4871c5d3b55c723309aa802",
-     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+     "beforeSha256": "27acc6e5e2cee33679fe85ca777567c8607f2d8214171ca91fbbfe0915154b8d",
+     "afterSha256": "93429e4251e5a542d232d6b72bfe49e0e8e891153d74926fb72cad061bc56170"
     }
    ],
    "typecheck": [],
    "witnesses": [
     {
      "file": "src/loop/pass.test.ts",
-     "test": "a number at the staleness ceiling > one second over the ceiling, 121 seconds: nothing signed or posted, and one held record for its market, with the age",
+     "test": "a number at the staleness ceiling > one second over the ceiling, 121 seconds: nothing signed or posted, and one line for its market, with the age",
      "error": "AssertionError",
      "frames": [
       "src/loop/pass.test.ts:821"
@@ -2058,18 +2059,318 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "194f32939ac2437999ed80ad5b85d0e692181daa34534d0c538ec38630e7c6b5",
-     "afterSha256": "1c7352fd5a8aab15dfc08fa89dee1fac6fea989079d771ba0473891a6ebe54ad"
+     "beforeSha256": "27acc6e5e2cee33679fe85ca777567c8607f2d8214171ca91fbbfe0915154b8d",
+     "afterSha256": "2dcd66b2931821bd69699f02e125babe4ab7ce7a9801af96e0ba4e9c9aea2434"
     }
    ],
    "typecheck": [],
    "witnesses": [
     {
      "file": "src/loop/pass.test.ts",
-     "test": "a number at the staleness ceiling > exactly the ceiling old, 120 seconds: both sides signed and posted at that age, and no stale hold",
+     "test": "a number at the staleness ceiling > exactly the ceiling old, 120 seconds: both sides signed and posted at that age, and no line that it is too old",
      "error": "AssertionError",
      "frames": [
       "src/loop/pass.test.ts:811"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-11",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "a6bc98d515a2a4c66b93d9d04ba5fa8b098b6ee4489eded3674eb0b41ca11f7f",
+     "afterSha256": "66e447e79676c8dc5e6b11797887f3f83556242820c4e0ea5da3a354e5020776"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a market whose number the board no longer shows > both quotes stopped in that pass, nothing signed there, and one line with the league, the market, the game, why, the last number and what each stop came to",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1147"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-12",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "6490391143462e101bc00d01aebc86efdef71b5b797c60200a245c737728ea72",
+     "afterSha256": "614e28c7b9e692797bb9cfc3148bc94f77a731ee1ea81573e0658848a66181ac"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a market whose number the board no longer shows > only that market’s quotes: the moneyline of the same game stands, signed once and never stopped",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1227"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-13",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "e17b5077b503fe7ef32112f9e248520a52a641ef75a5d46b67c8f236957b91a0",
+     "afterSha256": "2aea7715d09355b2b0c3a133045da2a74a308dce7b869df42026db37702f7087"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a market with no number, in a pass that ends incomplete > the read phase cut off after the market was read: both quotes stopped in that pass, and its line written",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1276"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-14",
+   "config": "unit",
+   "tests": [
+    "src/loop/budget.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/budget.ts",
+     "beforeSha256": "091b10d56c222377845efc28ac9b7fbb7ca518f10421d20575f46d8bea861153",
+     "afterSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/budget.test.ts",
+     "test": "the odds a read worker hands over before it ends > come with a phase that ends at the budget: only this pass’s own, in the order they were read",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/budget.test.ts:118"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-15",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "13de64f48b4d7dcc9159750b78ec166808be9ad1686491d8641d3078e0ba9990",
+     "afterSha256": "c8a325f461691110498f274be2efba46645fddb97b493d126340f2637e11b3f1"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a post with no known answer on a market with no number > is never posted again while the number is gone, and is once it is back",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1322"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-16",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/numbers.ts",
+     "beforeSha256": "fc2a706612e02526891fc4ee16acdc4ae53d6327a57397b9c23749ffe2b73e1f",
+     "afterSha256": "f02a1baabacac448af35d403b103bb0b7e4e35b5c56d9318d32e57b6b7c7d5eb"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > set, the board’s own fetch over the ceiling though the maker has just read it: nothing is signed from it, and a standing quote is pulled",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1465"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-17",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "89b2bbd360aa6cbdc528a7dc392d00d2ccb47dc6add0b1053de03e58d1e915da",
+     "afterSha256": "65a4a0dcb3ff4b6b6cb0125191754eeacae8f0ff0a690c3852d3f773160ed10d"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a market whose number the board no longer shows > a number refused as NOT_A_BOOK is no number: pulled in that pass, and the line says which refusal it was",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1195"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-18",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "ea5d2b15a7a56b33184d3b2f1e2ecac93389532ba4c4a716d66810f76fc55ca0",
+     "afterSha256": "00ca1b9bf905b9c2e4de78e8012bb7e375112397142209ad0f40ba6b41507dc9"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > set: standing quotes stay at exactly the ceiling and are pulled one second over it, though their game’s odds cannot be read; one line for it, with what each stop came to, and none for the passes after",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1444"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-19",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "5d29358706964c1d9ee17039acd0dca262de8da7779d26c4698f508092cfae90",
+     "afterSha256": "86982517924fe8d3e15667115b1f5a2018e0d55ce5a001b1e2d5e31b8b24122b"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "a market whose number the board no longer shows > while it stays without a number nothing more is written or stopped, and nothing is signed there",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1217"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-20",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/numbers.ts",
+     "beforeSha256": "15de316ede61b700e99346586cfe87728ea9c649db815103dafe4dcf469cb42b",
+     "afterSha256": "1a30229ea8838da46e8aa1aa746e4d29ed4016ef62e05b46f8e7bb4797fcb740"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > a fetch ahead of the box’s clock is an age of 0, on either setting",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1494"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-21",
+   "config": "rig",
+   "tests": [
+    "tests/rig/withdrawn.rig.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "a6bc98d515a2a4c66b93d9d04ba5fa8b098b6ee4489eded3674eb0b41ca11f7f",
+     "afterSha256": "66e447e79676c8dc5e6b11797887f3f83556242820c4e0ea5da3a354e5020776"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "tests/rig/withdrawn.rig.ts",
+     "test": "a market whose number the board takes away > prices null: a bet sent before the next pass fills against the quote; that pass pulls both of the market's quotes, the same bet after it fills nothing, each quote's record is ended by a stop, and the moneyline of the same game stands",
+     "error": "AssertionError",
+     "frames": [
+      "tests/rig/withdrawn.rig.ts:75"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-22",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "7b6892a5d75cbcfc1538f7ad93404a6bb58c2f0700f0932d3d470860cb6b7b28",
+     "afterSha256": "7c7f8087f70dba455e24207c360eb8c8607d7cb0f42c5d6641952e3611a997d3"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > set, a number too old and then none shown at all: one line for the first and nothing for the second; back in the pass that reads a newer fetch, with one line",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1482"
      ]
     }
    ]
@@ -2118,8 +2419,8 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "24b7536932c5de2a75bf0a1842e30c4147cb092f45915307d99eb88094e23a72",
-     "afterSha256": "35ea124c57bec1d94cec9de6799e5ac9f9ddde0aac913fcc2182b78abda7da7f"
+     "beforeSha256": "5eb8d6b3b65df1be57193e64ae937e60ab81dfe60fe3633c9283e9812e55f0c0",
+     "afterSha256": "0d8bceaa3bfb8cc23ad80599ac58e0d30b9cb7b0772310c10914acaaf6ea1ac2"
     }
    ],
    "typecheck": [],

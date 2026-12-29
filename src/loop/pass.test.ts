@@ -1085,6 +1085,8 @@ interface Shown {
   rowUnread?: boolean;
   /** The game refused by the tie, its row gone from the board, so that its odds are never asked for. */
   rowGone?: boolean;
+  /** The game off the cut's list of open games, so that nothing is tied or asked for. */
+  offList?: boolean;
   /** The read phase cut off after the game's odds were read. */
   cutOff?: boolean;
 }
@@ -1116,10 +1118,16 @@ function boardRig(ceiling: number | null = null): { r: Rig; events: Array<Record
       const total = shown.total === undefined ? null : { at, line: 224.5, overOddsAmerican: -115, underOddsAmerican: -105, ...shown.total };
       return { gameId, answer: { ...answer, spread, moneyline, total } };
     });
-    if (shown.rowUnread === true || shown.rowGone === true) odds.length = 0;
-    const ties = phase.result.ties.map((t): ReadResult['ties'][number] => (shown.rowGone === true && t.kind === 'tied' ? { kind: 'refused', gameId: t.gameId, refusal: 'NO_FEED_ROW', chain: t.chain, feed: null } : t));
+    if (shown.rowUnread === true || shown.rowGone === true || shown.offList === true) odds.length = 0;
+    const ties = phase.result.ties.flatMap((t): ReadResult['ties'] => {
+      if (shown.offList === true) return [];
+      if (t.kind !== 'tied') return [t];
+      if (shown.rowGone === true) return [{ kind: 'refused', gameId: t.gameId, refusal: 'NO_FEED_ROW', chain: t.chain, feed: null }];
+      return shown.rowUnread === true ? [{ kind: 'unknown', gameId: t.gameId, key: t.key, detail: 'the row was not read' }] : [t];
+    });
+    const openGames = shown.offList === true ? [] : cut.openGames;
     if (shown.cutOff === true) return { kind: 'incomplete', cause: 'budget', detail: 'the read phase passed its budget', odds, elapsedMs: 1 };
-    return { ...phase, result: { ...phase.result, ties, odds, cut: { ...cut, lines, floors: lines.map(({ line }) => ({ line, floor: 0n })) } } };
+    return { ...phase, result: { ...phase.result, ties, odds, cut: { ...cut, openGames, lines, floors: lines.map(({ line }) => ({ line, floor: 0n })) } } };
   };
   return {
     r,
@@ -1352,13 +1360,19 @@ describe('a post with no known answer on a market with no number', () => {
     ]);
   });
 
-  it('its game’s row gone from the board: never posted again while the game is refused, and is once it is tied again', async () => {
+  it.each<[string, Shown, Shown]>([
+    ['refused, its row gone from the board', { rowGone: true }, { rowGone: true }],
+    ['refused, and its row then not read', { rowGone: true }, { rowUnread: true }],
+    ['off the list of open games', { offList: true }, { offList: true }],
+  ])('its game %s: never posted again, and is once the game is there and tied again', async (_how, first, then) => {
     const { r, show } = boardRig();
     r.script.posts.push(lost, lost);
     await r.pass();
     const hashes = r.posted.map((p) => p.hash);
-    show({ rowGone: true });
-    for (const n of [1, 2]) await r.pass(at(n));
+    show(first);
+    await r.pass(at(1));
+    show(then);
+    await r.pass(at(2));
     expect(r.posted.map((p) => p.hash)).toEqual(hashes);
     show({});
     await r.pass(at(3));

@@ -409,7 +409,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:897"
+    "TS6133 src/loop/pass.ts:904"
    ],
    "witnesses": [
     {
@@ -461,7 +461,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:619"
+    "TS6133 src/loop/pass.ts:620"
    ],
    "witnesses": []
   },
@@ -479,7 +479,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:930"
+    "TS6133 src/loop/pass.ts:937"
    ],
    "witnesses": [
     {
@@ -561,8 +561,8 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:716",
-    "TS6133 src/loop/pass.ts:717"
+    "TS6133 src/loop/pass.ts:717",
+    "TS6133 src/loop/pass.ts:718"
    ],
    "witnesses": [
     {
@@ -970,7 +970,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:664"
+    "TS2367 src/loop/pass.ts:665"
    ],
    "witnesses": [
     {
@@ -1022,7 +1022,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:662"
+    "TS6133 src/loop/pass.ts:663"
    ],
    "witnesses": [
     {
@@ -1606,7 +1606,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:912"
+    "TS6133 src/loop/pass.ts:919"
    ],
    "witnesses": [
     {
@@ -1878,7 +1878,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:664"
+    "TS2367 src/loop/pass.ts:665"
    ],
    "witnesses": [
     {
@@ -2095,7 +2095,7 @@
      "test": "a market whose number the board no longer shows > both quotes stopped in that pass, nothing signed there, and one line with the league, the market, the game, why, the last number and what each stop came to",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1150"
+      "src/loop/pass.test.ts:1158"
      ]
     }
    ]
@@ -2120,7 +2120,7 @@
      "test": "a market whose number the board no longer shows > only that market’s quotes: the moneyline of the same game stands, signed once and never stopped",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1230"
+      "src/loop/pass.test.ts:1238"
      ]
     }
    ]
@@ -2145,7 +2145,7 @@
      "test": "a market with no number, in a pass that ends incomplete > the read phase cut off after the market was read: both quotes stopped in that pass, and its line written",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1279"
+      "src/loop/pass.test.ts:1287"
      ]
     }
    ]
@@ -2189,7 +2189,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:541"
+    "TS6133 src/loop/pass.ts:542"
    ],
    "witnesses": [
     {
@@ -2197,7 +2197,7 @@
      "test": "a post with no known answer on a market with no number > is never posted again while the number is gone, and is once it is back",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1325"
+      "src/loop/pass.test.ts:1333"
      ]
     }
    ]
@@ -2222,7 +2222,7 @@
      "test": "the ceiling on a number’s age, by the board’s fetch > set, the board’s own fetch over the ceiling though the maker has just read it: nothing is signed from it, and a standing quote is pulled",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1503"
+      "src/loop/pass.test.ts:1517"
      ]
     }
    ]
@@ -2247,7 +2247,7 @@
      "test": "a market whose number the board no longer shows > a number refused as NOT_A_BOOK is no number: pulled in that pass, and the line says which refusal it was",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1198"
+      "src/loop/pass.test.ts:1206"
      ]
     }
    ]
@@ -2272,7 +2272,7 @@
      "test": "the ceiling on a number’s age, by the board’s fetch > set: standing quotes stay at exactly the ceiling and are pulled one second over it, though their game’s odds cannot be read; one line for it, with what each stop came to, and none for the passes after",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1482"
+      "src/loop/pass.test.ts:1496"
      ]
     }
    ]
@@ -2297,7 +2297,7 @@
      "test": "a market whose number the board no longer shows > while it stays without a number nothing more is written or stopped, and nothing is signed there",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1220"
+      "src/loop/pass.test.ts:1228"
      ]
     }
    ]
@@ -2322,7 +2322,7 @@
      "test": "the ceiling on a number’s age, by the board’s fetch > a fetch ahead of the box’s clock is an age of 0, on either setting",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1532"
+      "src/loop/pass.test.ts:1546"
      ]
     }
    ]
@@ -2347,7 +2347,7 @@
      "test": "a market whose number the board takes away > prices null: a bet sent before the next pass fills against the quote; that pass pulls both of the market's quotes, the same bet after it fills nothing, each quote's record is ended by a stop, and the moneyline of the same game stands",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/withdrawn.rig.ts:82"
+      "tests/rig/withdrawn.rig.ts:85"
      ]
     }
    ]
@@ -2372,7 +2372,7 @@
      "test": "the ceiling on a number’s age, by the board’s fetch > set, a number too old and then none shown at all: one line for the first and nothing for the second; back in the pass that reads a newer fetch, with one line",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1520"
+      "src/loop/pass.test.ts:1534"
      ]
     }
    ]
@@ -2399,7 +2399,7 @@
      "test": "a post with no known answer on a market with no number > its number gone, then back at another line: never posted again; counted, and nothing signed beside it, until its expiry is final; then both sides signed at the new number",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1345"
+      "src/loop/pass.test.ts:1353"
      ]
     }
    ]
@@ -2426,7 +2426,7 @@
      "test": "a market whose number the board takes away > a quote's post the courier never received, and its number gone, then back at another line: the old quote never reaches the courier; it stays counted until its expiry is final, and then the new number is quoted",
      "error": "AssertionError",
      "frames": [
-      "tests/rig/withdrawn.rig.ts:185"
+      "tests/rig/withdrawn.rig.ts:188"
      ]
     }
    ]
@@ -2440,20 +2440,20 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "2cd34fce87e3880d1413fc6d3807b2f442091a611125dfd9069d99b889ad1ffe",
+     "beforeSha256": "909c6fb2759e4edd9c409f64021e73e56e2ccfd1145afc977b9fedb9a40f2271",
      "afterSha256": "d8a957038679125d4840554fc43375697e662283121561afdefc2c3fbecaf729"
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:541"
+    "TS6133 src/loop/pass.ts:542"
    ],
    "witnesses": [
     {
      "file": "src/loop/pass.test.ts",
-     "test": "a post with no known answer on a market with no number > its game’s row gone from the board: never posted again while the game is refused, and is once it is tied again",
+     "test": "a post with no known answer on a market with no number > its game refused, its row gone from the board: never posted again, and is once the game is there and tied again",
      "error": "AssertionError",
      "frames": [
-      "src/loop/pass.test.ts:1362"
+      "src/loop/pass.test.ts:1376"
      ]
     }
    ]

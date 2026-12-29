@@ -25,7 +25,10 @@ const BOTH_REPRICED = [
   [GOLDEN_LINE, 0, 199],
   [GOLDEN_LINE, 1, 208],
 ];
-const BOTH_AT_THE_MOVED_LINE = BOTH_AT_204.map(([, side, tick]) => [MOVED_LINE, side, tick]);
+const BOTH_AT_THE_MOVED_LINE = [
+  [MOVED_LINE, 0, 204],
+  [MOVED_LINE, 1, 204],
+];
 const MONEYLINE_QUOTES = [
   [0, 0, 157],
   [0, 1, 290],

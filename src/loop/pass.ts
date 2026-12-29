@@ -360,10 +360,11 @@ class PassWork {
     this.#recordFills(r);
     this.#settleGames(r);
     this.#keepNumbers(r.odds);
+    this.#keepTies(r);
     await this.#reconcile(r);
     const startStops = await this.#startInventory(r);
     this.#hold(r);
-    const chosen = this.#tieAndPrice(r);
+    const chosen = this.#gamesToQuote(r);
     const trip = this.#cap(r);
     const decision = decide(
       {
@@ -535,14 +536,14 @@ class PassWork {
   }
 
   /**
-   * Whether a stored quote is one the maker still quotes: its game not refused by this read's tie, and its line and tick
-   * those of the number its market is quoted from.
+   * Whether a stored quote is one the maker still quotes: its game open and tied, and its line and tick those of the
+   * number its market is quoted from.
    */
   #isStillQuoted(r: ReadResult, s: StoredReservation): boolean {
     const m = this.#memory;
     const id = this.#marketIdOfStored(s);
     const seen = id === null || m.gone.has(id) ? undefined : m.prices.get(id);
-    return seen !== undefined && isAtPrice(s, seen.price) && !r.ties.some((t) => t.kind === 'refused' && t.gameId === s.gameId);
+    return seen !== undefined && isAtPrice(s, seen.price) && !this.#untied(r).includes(s.gameId);
   }
 
   /** The live quotes on every market with no number to quote from, each to be stopped with why. */
@@ -708,10 +709,10 @@ class PassWork {
     episodes.recordsHeld(hold.id, reading);
   }
 
-  /** The tie's verdicts recorded where they changed; the feed's starts and numbers kept; the games the pass quotes. */
-  #tieAndPrice(r: ReadResult): ChosenGame[] {
+  /** The tie's verdicts recorded where they changed. */
+  #keepTies(r: ReadResult): void {
     const m = this.#memory;
-    const { writer, episodes } = this.#deps;
+    const { writer } = this.#deps;
     const tied = r.ties.filter((t): t is Tied => t.kind === 'tied');
     const { chosen, copies } = chooseLowest(tied);
     const chosenIds = new Set(chosen.values());
@@ -725,6 +726,12 @@ class PassWork {
       if (t.kind === 'tied') writer.write('gameTied', { gameId: t.gameId.toString(), key: t.key, chain: t.chain, feed: t.feed });
       else writer.write(before === true ? 'gameUntied' : 'gameRefused', { gameId: t.gameId.toString(), refusal: t.refusal, chain: t.chain, feed: t.feed });
     }
+  }
+
+  /** The feed's starts kept, and the numbers of the games on the open list; the games the pass quotes. */
+  #gamesToQuote(r: ReadResult): ChosenGame[] {
+    const m = this.#memory;
+    const { episodes } = this.#deps;
     for (const t of r.matchTimes) m.matchTimes.set(t.gameId, t.matchTime.epochMicros / MICROS);
     const failed = r.odds.filter((o) => o.answer.kind !== 'odds' && o.answer.kind !== 'notFound').length;
     if (failed > 0) episodes.notWorking('feed', `${failed} odds reads failed`);

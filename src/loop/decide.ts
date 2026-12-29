@@ -111,6 +111,12 @@ export function isOnMarket(r: StoredReservation, gameId: bigint, scorer: Address
   return r.gameId === gameId && getAddress(r.scorer) === getAddress(scorer);
 }
 
+/** Whether a stored signature is at a market's price: on its line, at its side's tick. */
+export function isAtPrice(r: StoredReservation, price: Extract<MarketPrice, { kind: 'priced' }>): boolean {
+  const side = price.sides[sideOf(r)];
+  return r.lineTicks === price.lineTicks && side.kind === 'tick' && side.tick === r.oddsTick;
+}
+
 /** A stored signature as the ledger counts it, its fills given apart. */
 export function asReservation(r: StoredReservation, filled: bigint): Reservation {
   return {
@@ -200,11 +206,7 @@ export function decide(input: DecideInput, counted: readonly Reservation[]): Dec
         done.push(line);
         continue;
       }
-      const tickOf = (side: SideIndex): number | null => {
-        const s = price.sides[side];
-        return s.kind === 'tick' ? s.tick : null;
-      };
-      const moved = live.some((r) => r.oddsTick !== tickOf(sideOf(r)));
+      const moved = live.some((r) => !isAtPrice(r, price));
       const resigned = new Set<SideIndex>();
       for (const r of live) {
         if (moved) stop(r, 'move');

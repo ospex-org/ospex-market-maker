@@ -15,10 +15,17 @@ const GOLDEN_LINE = -35;
 const NO_SPREAD: NonNullable<FeedOdds['spread']> = { ...MOVED, homeLine: null, awayLine: null, homeOddsAmerican: null, awayOddsAmerican: null };
 /** The golden spread, as the board serves it when its number is back. */
 const SPREAD_BACK: NonNullable<FeedOdds['spread']> = { ...MOVED, homeLine: -3.5, awayLine: 3.5 };
+/** The golden spread's line at another price. */
+const REPRICED: NonNullable<FeedOdds['spread']> = { ...SPREAD_BACK, homeOddsAmerican: -115, awayOddsAmerican: -105 };
 const BOTH_AT_204 = [
   [GOLDEN_LINE, 0, 204],
   [GOLDEN_LINE, 1, 204],
 ];
+const BOTH_REPRICED = [
+  [GOLDEN_LINE, 0, 199],
+  [GOLDEN_LINE, 1, 208],
+];
+const BOTH_AT_THE_MOVED_LINE = BOTH_AT_204.map(([, side, tick]) => [MOVED_LINE, side, tick]);
 const MONEYLINE_QUOTES = [
   [0, 0, 157],
   [0, 1, 290],
@@ -153,6 +160,39 @@ describe('a market whose number the board takes away', () => {
     await maker.pass();
     expect(postsArrived(mr, arrived, { gameId: game.gameId })).toBe(2);
     expect(await onBook(game, spread)).toEqual(BOTH_AT_204);
+  });
+
+  it.each<[string, NonNullable<FeedOdds['spread']>, NonNullable<FeedOdds['spread']>, number[][]]>([
+    ['gone, then back at another line', NO_SPREAD, MOVED, BOTH_AT_THE_MOVED_LINE],
+    ['gone, then back at the same line and another price', NO_SPREAD, REPRICED, BOTH_REPRICED],
+    ['moved to another line and never gone', MOVED, MOVED, BOTH_AT_THE_MOVED_LINE],
+  ])("a quote's post the courier never received, and its number %s: the old quote never reaches the courier; it stays counted until its expiry is final, and then the new number is quoted", async (_how, first, then, quoted) => {
+    const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const held = (): Array<[string, bigint, string]> => maker.state().reservations.filter((s) => s.gameId === game.gameId).map((s) => [s.orderHash, s.expiry, s.state]);
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    mr.courier.once('POST', '/v1/orders', { block: true });
+    await maker.pass();
+    const lost = held();
+    expect(lost.map(([, , state]) => state)).toEqual(['unresolved', 'unresolved']);
+    const arrived = mr.courier.arrived.length;
+    await mr.serve(game.key, { spread: first });
+    await maker.pass();
+    await mr.serve(game.key, { spread: then });
+    for (let i = 0; i < 2; i++) {
+      await mr.rig.mine(1);
+      await maker.pass();
+    }
+    expect(postsArrived(mr, arrived, { gameId: game.gameId })).toBe(0);
+    expect(await onBook(game, spread)).toEqual([]);
+    expect(held()).toEqual(lost);
+    const expiry = lost.reduce((latest, [, ends]) => (ends > latest ? ends : latest), 0n);
+    await mr.rig.increaseTime(expiry - (await mr.rig.time()) + 1n);
+    for (let i = 0; i < 2; i++) {
+      await mr.rig.mine(1);
+      await maker.pass();
+    }
+    expect(await onBook(game, spread)).toEqual(quoted);
+    expect((await Promise.all(lost.map(([hash]) => mr.record(hash)))).map((record) => record.code)).toEqual(['UNKNOWN_ORDER', 'UNKNOWN_ORDER']);
   });
 });
 

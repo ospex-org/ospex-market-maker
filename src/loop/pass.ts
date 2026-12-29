@@ -14,7 +14,7 @@ import { printLifecycle, type EventWriter } from '../records/index.js';
 import type { Settings } from '../settings/index.js';
 import { fillLineWriter, recordDropped, recordFills, type MakerState, type StoredReservation, type StoredTrip } from '../state/v3/index.js';
 import type { PhaseOutcome } from './budget.js';
-import { asReservation, bookOf, decide, isOnMarket, isPending, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type NumberGone, type StopReason, type StopWanted, type Want, type WantKind } from './decide.js';
+import { asReservation, bookOf, decide, isOnMarket, isAtPrice, isPending, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type NumberGone, type StopReason, type StopWanted, type Want, type WantKind } from './decide.js';
 import { runReport, type Episodes } from './episodes.js';
 import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
@@ -534,6 +534,17 @@ class PassWork {
     return this.#memory.gone.get(this.#marketIdOfStored(s) ?? '')?.why ?? null;
   }
 
+  /**
+   * Whether a stored quote is one the maker still quotes: its game not refused by this read's tie, and its line and tick
+   * those of the number its market is quoted from.
+   */
+  #isStillQuoted(r: ReadResult, s: StoredReservation): boolean {
+    const m = this.#memory;
+    const id = this.#marketIdOfStored(s);
+    const seen = id === null || m.gone.has(id) ? undefined : m.prices.get(id);
+    return seen !== undefined && isAtPrice(s, seen.price) && !r.ties.some((t) => t.kind === 'refused' && t.gameId === s.gameId);
+  }
+
   /** The live quotes on every market with no number to quote from, each to be stopped with why. */
   #pulls(): StopWanted[] {
     return this.res.flatMap((s) => {
@@ -593,8 +604,9 @@ class PassWork {
 
   /**
    * Each post with no known answer is read back by its hash; a 404 resolves nothing, and an order this process signed
-   * is then posted again as it is, under the same hash, unless its market has no number to quote from. Then each
-   * reservation released at this cut, or wholly filled with every fill of it at or under the final tip, leaves the ledger.
+   * is then posted again as it is, under the same hash, only while the maker still quotes that line and tick. One not
+   * posted again stays counted, and its market waits, until it is released. Then each reservation released at this cut,
+   * or wholly filled with every fill of it at or under the final tip, leaves the ledger.
    */
   async #reconcile(r: ReadResult): Promise<void> {
     const { courier } = this.#deps;
@@ -604,7 +616,7 @@ class PassWork {
       if (answer.kind === 'record') this.#settle(s, stateOfRecord(answer.record));
       else if (answer.kind === 'stoppedAhead') this.#settle(s, 'stopped');
       else {
-        const kept = this.#goneFor(s) === null ? this.#memory.signatures.get(lower(s.orderHash)) : undefined;
+        const kept = this.#isStillQuoted(r, s) ? this.#memory.signatures.get(lower(s.orderHash)) : undefined;
         if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
       }
     }

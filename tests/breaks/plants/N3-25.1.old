@@ -1,0 +1,1 @@
+ && !r.ties.some((t) => t.kind === 'refused' && t.gameId === s.gameId);

@@ -1083,6 +1083,8 @@ interface Shown {
   answer?: OddsAnswer;
   /** The game's row not read, so that its odds are never asked for. */
   rowUnread?: boolean;
+  /** The game refused by the tie, its row gone from the board, so that its odds are never asked for. */
+  rowGone?: boolean;
   /** The read phase cut off after the game's odds were read. */
   cutOff?: boolean;
 }
@@ -1114,9 +1116,10 @@ function boardRig(ceiling: number | null = null): { r: Rig; events: Array<Record
       const total = shown.total === undefined ? null : { at, line: 224.5, overOddsAmerican: -115, underOddsAmerican: -105, ...shown.total };
       return { gameId, answer: { ...answer, spread, moneyline, total } };
     });
-    if (shown.rowUnread === true) odds.length = 0;
+    if (shown.rowUnread === true || shown.rowGone === true) odds.length = 0;
+    const ties = phase.result.ties.map((t): ReadResult['ties'][number] => (shown.rowGone === true && t.kind === 'tied' ? { kind: 'refused', gameId: t.gameId, refusal: 'NO_FEED_ROW', chain: t.chain, feed: null } : t));
     if (shown.cutOff === true) return { kind: 'incomplete', cause: 'budget', detail: 'the read phase passed its budget', odds, elapsedMs: 1 };
-    return { ...phase, result: { ...phase.result, odds, cut: { ...cut, lines, floors: lines.map(({ line }) => ({ line, floor: 0n })) } } };
+    return { ...phase, result: { ...phase.result, ties, odds, cut: { ...cut, lines, floors: lines.map(({ line }) => ({ line, floor: 0n })) } } };
   };
   return {
     r,
@@ -1322,6 +1325,41 @@ describe('a post with no known answer on a market with no number', () => {
     expect(r.posted.map((p) => p.hash)).toEqual(hashes);
     expect(r.states().map(([, state]) => state)).toEqual(['unresolved', 'unresolved']);
     expect(pulledOf(of('numberWithdrawn')[0]).map((q) => [q.orderHash, q.outcome])).toEqual(hashes.map((h) => [h, 'notReached']));
+    show({});
+    await r.pass(at(3));
+    expect(r.posted.map((p) => p.hash)).toEqual([...hashes, ...hashes]);
+  });
+
+  it.each<[string, Partial<Spread>, Partial<Spread>, LineKey]>([
+    ['gone, then back at another line', NO_SPREAD, { homeLine: -7.5, awayLine: 7.5 }, SPREAD_75],
+    ['gone, then back at the same line and another price', NO_SPREAD, { homeOddsAmerican: -140, awayOddsAmerican: 120 }, SPREAD_65],
+    ['moved to another line and never gone', { homeLine: -7.5, awayLine: 7.5 }, { homeLine: -7.5, awayLine: 7.5 }, SPREAD_75],
+  ])('its number %s: never posted again; counted, and nothing signed beside it, until its expiry is final; then both sides signed at the new number', async (_how, first, then, line) => {
+    const { r, show } = boardRig();
+    r.script.posts.push(lost, lost);
+    await r.pass();
+    const old = r.state.reservations.map((x) => [x.orderHash, x.riskAmount, 'unresolved']);
+    show({ spread: first });
+    await r.pass(at(1));
+    show({ spread: then });
+    for (const n of [2, 3, 19]) expect(await r.pass(at(n))).toMatchObject({ kind: 'complete', signed: 0, posted: 0 });
+    expect(r.posted.map((p) => p.hash)).toEqual(old.map(([hash]) => hash));
+    expect(r.state.reservations.map((x) => [x.orderHash, x.riskAmount, x.state])).toEqual(old);
+    expect(await r.pass(at(20))).toMatchObject({ kind: 'complete', signed: 2, posted: 2 });
+    expect(r.state.reservations.map((x) => [x.lineTicks, x.state])).toEqual([
+      [line.lineTicks, 'live'],
+      [line.lineTicks, 'live'],
+    ]);
+  });
+
+  it('its game’s row gone from the board: never posted again while the game is refused, and is once it is tied again', async () => {
+    const { r, show } = boardRig();
+    r.script.posts.push(lost, lost);
+    await r.pass();
+    const hashes = r.posted.map((p) => p.hash);
+    show({ rowGone: true });
+    for (const n of [1, 2]) await r.pass(at(n));
+    expect(r.posted.map((p) => p.hash)).toEqual(hashes);
     show({});
     await r.pass(at(3));
     expect(r.posted.map((p) => p.hash)).toEqual([...hashes, ...hashes]);

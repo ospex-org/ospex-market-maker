@@ -130,18 +130,22 @@ export async function readHandFacts(node: ChainNode, set: BettingSet, account: A
   return { txHash, answer, finality };
 }
 
+/** One chosen game's odds as a pass read them. */
+export type GameOddsRead = ReadResult['odds'][number];
+
 /**
  * One pass's reads, in order: H and F, the walk that proves H on F's chain, the open list and each new game's
  * identity, the tie's tests 1 and 2, the feed for the games that pass them, the cut completed at the same H and final
  * tip for every line held, counted, named by the feed or named by a number kept for a chosen game, the fills from the
  * cursor to H, and each held fill's block against H's chain. Any read that fails makes the whole phase incomplete:
- * nothing partial is returned. While the
- * maker holds, the hold's recorded transaction is read last, by its hash, and its block walked against F's chain; that
- * read failing is an answer about the operation, not an incomplete phase. Each handed-off signature's Cross is read the
- * same way after it, and only one whose block is shown final is returned; a read that fails leaves it unreturned. A
- * state with no fills read yet reads from the deploy block.
+ * nothing partial is returned. Each game's odds are also given to `onOdds` as they are read, so that a number the feed
+ * no longer shows is known even where the phase then ends incomplete, or never ends. While the maker holds, the hold's
+ * recorded transaction is read last, by its hash, and its block walked against F's chain; that read failing is an answer
+ * about the operation, not an incomplete phase. Each handed-off signature's Cross is read the same way after it, and
+ * only one whose block is shown final is returned; a read that fails leaves it unreturned. A state with no fills read
+ * yet reads from the deploy block.
  */
-export async function readPhase(input: ReadInput, clients: ReadClients): Promise<ReadOutcome> {
+export async function readPhase(input: ReadInput, clients: ReadClients, onOdds: (read: GameOddsRead) => void): Promise<ReadOutcome> {
   const { node, feed } = clients;
   const { set, account } = input;
   const joined = await readJoinedHeads(node);
@@ -191,7 +195,9 @@ export async function readPhase(input: ReadInput, clients: ReadClients): Promise
   const candidates: LineKey[] = [];
   for (const [key, gameId] of chosen) {
     const answer = await feed.gameOdds(key);
-    odds.push({ gameId, answer });
+    const read: GameOddsRead = { gameId, answer };
+    odds.push(read);
+    onOdds(read);
     if (answer.kind !== 'odds') continue;
     for (const price of priceGame(answer, input.marginBps)) if (price.kind === 'priced') candidates.push(lineOfPrice(set, gameId, price));
   }

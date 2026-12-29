@@ -11,7 +11,11 @@ import { assertNoDeniedKeys, assertWireSafe, describeValue, isPlainObject, redac
  * at a start. `recordsLost`, `holdOperationRead`, `holdOperationEnded` and `resumed` follow a hold after lost records.
  * `gameTied`, `gameUntied` and `gameRefused` carry both sides' raw strings. `quoteSigned` is written before its post.
  * `postAnswer`, `stopAnswer` and `immediatePass` are the courier's answers and the block that began a pass. `moved` and
- * `feedChanged` carry old and new numbers with their timestamps. `fill`, `fillMarked`, `fillFinal` and `skip` are the
+ * `feedChanged` carry old and new numbers with their timestamps. `priceRefused` is a market, or a side of one, not
+ * quoted at the numbers served. `numberWithdrawn` is a market left with no number to quote from, because the feed shows
+ * none (`noNumber`) or the last one is past the operator's ceiling (`stale`): its league, market and game first, the
+ * reason, the last number, and what each quote's stop came to; `numberBack` is its number's return. `quoteNotPulled` is a
+ * quote of such a market that its stop did not end, with what bounds it. `fill`, `fillMarked`, `fillFinal` and `skip` are the
  * chain's fills, a dropped block's mark, finality and a skipped leg. `lineDone`, `capHeld` and `capReleased` are the
  * line threshold and the cap. `held` and `notWorking` open and close an episode. `gameEnded` carries each fill's
  * settlement. `approvalLow`, `startRefused` and `reported` are the low approval, a start refused by a live lock holder,
@@ -34,6 +38,9 @@ export const EVENT_KINDS = [
   'moved',
   'feedChanged',
   'priceRefused',
+  'numberWithdrawn',
+  'numberBack',
+  'quoteNotPulled',
   'fill',
   'fillMarked',
   'fillFinal',
@@ -134,7 +141,7 @@ export class EventWriter {
 export type EventPort = Pick<EventWriter, 'write'>;
 
 /** The short lines the maker prints to stdout for the service's journal, by name. */
-export const LIFECYCLE_LINES = ['started', 'start refused', 'stops at start', 'posted', 'not working', 'cap held', 'held: records lost', 'resumed'] as const;
+export const LIFECYCLE_LINES = ['started', 'start refused', 'stops at start', 'posted', 'quote not pulled', 'not working', 'cap held', 'held: records lost', 'resumed'] as const;
 export type LifecycleLine = (typeof LIFECYCLE_LINES)[number];
 
 /** Prints one lifecycle line: its name, then its detail on the same line, with any line break in the detail made a space. */

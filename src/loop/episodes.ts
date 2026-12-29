@@ -13,9 +13,9 @@ export type Quiet = 'chain' | 'feed' | 'courier';
 
 /**
  * What can hold a signature for an episode: the balance, the allowance, a floor, the courier's budget, the version not
- * final, the relay not registered, or a number older than the staleness ceiling.
+ * final, or the relay not registered.
  */
-export type Hold = 'balance' | 'allowance' | 'floor' | 'budget' | 'version' | 'registration' | 'stale';
+export type Hold = 'balance' | 'allowance' | 'floor' | 'budget' | 'version' | 'registration';
 
 /** The holds that are reported, each as its line with its numbers: the balance and the allowance. */
 type MoneyHold = 'balance' | 'allowance';

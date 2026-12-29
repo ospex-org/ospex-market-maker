@@ -141,7 +141,7 @@ export interface Settings {
   minimumFill: bigint;
   /** What the wallet keeps for its other uses, in the coin's units. */
   reserve: bigint;
-  /** The oldest feed reading used, in seconds; null is off. */
+  /** The oldest number quoted from, in seconds since the board fetched it: past it a market's quotes are stopped; null is off. */
   stalenessCeilingSeconds: number | null;
   /** The report command, a program and its arguments; null is off. */
   reportCommand: readonly string[] | null;

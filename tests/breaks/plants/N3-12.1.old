@@ -1,1 +1,1 @@
-null : marketIdOf(s.gameId, market);
+this.#memory.gone.get(this.#marketIdOfStored(s) ?? '')?.why

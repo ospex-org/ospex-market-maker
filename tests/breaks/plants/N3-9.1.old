@@ -1,4 +1,1 @@
-      if (settings.stalenessCeilingSeconds !== null && ageSeconds > settings.stalenessCeilingSeconds) {
-        episodes.held('stale', marketId, { ageSeconds });
-        continue;
-      }
+    return settings.stalenessCeilingSeconds !== null && ageSecondsOf(seen, now().getTime()) > settings.stalenessCeilingSeconds;

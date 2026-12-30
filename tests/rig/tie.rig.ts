@@ -273,8 +273,10 @@ describe('the games it quotes', () => {
     expect([fifty, none].map((g) => postsArrived(mr, arrivedBefore, { gameId: g.gameId }) > 0)).toEqual([true, true]);
   });
 
-  it('control: a number read earlier and not read since is quoted at, with its read time and age in the record', async () => {
+  it('control: a number read earlier and not read since is quoted at, with its read time, the board’s fetch of it and its age since that fetch in the record', async () => {
     const game = await mr.tiedGame({ odds: { moneyline: null, total: null } });
+    const fetchedAt = new Date().toISOString();
+    Object.assign(mr.feed.odds.get(game.key)?.spread ?? {}, { pollCapturedAt: fetchedAt });
     await maker.pass();
     const first = linesFor(game.gameId, 'quoteSigned');
     expect(first).toHaveLength(2);
@@ -291,10 +293,8 @@ describe('the games it quotes', () => {
     const again = linesFor(game.gameId, 'quoteSigned').slice(2);
     console.log(`# the stale number's lines: ${JSON.stringify(mr.events(maker).slice(downAt).map((e) => [e.kind, e.reason ?? e.refusal ?? e.hold ?? e.status ?? null, e.key ?? e.hash ?? e.orderHash ?? null]))}`);
     expect(again).toHaveLength(2);
-    for (const e of again) {
-      expect(e.numberReadAt).toBe(readAt);
-      expect(Number(e.numberAgeSeconds)).toBeGreaterThanOrEqual(3);
-    }
+    expect(again.map((e) => [e.numberReadAt, e.numberFetchedAt])).toEqual([[readAt, fetchedAt], [readAt, fetchedAt]]);
+    expect(Math.min(...again.map((e) => Number(e.numberAgeSeconds)))).toBeGreaterThanOrEqual(3);
     expect(ownOn(mr, await mr.book(game.gameId), mr.rig.addresses.spread)).toEqual([
       [-35, 0, 204],
       [-35, 1, 204],

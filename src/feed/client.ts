@@ -10,7 +10,7 @@
  * sends can echo it, so each part of the URL is taken out of a detail before the answer is returned.
  */
 
-import { clip } from '../detail/index.js';
+import { clip, shortened } from '../detail/index.js';
 import type { Url } from '../settings/index.js';
 import { readInstant, type Instant } from './time.js';
 
@@ -61,14 +61,19 @@ export interface Stamps {
   changedAt: Instant;
 }
 
-export interface MoneylineOdds {
+/** What a market's answer holds beside its numbers. */
+export interface MarketRead {
   at: Stamps;
+  /** The feed's words for why the market has no number, cleaned and cut short; absent where it gives none. */
+  noNumberReason?: string;
+}
+
+export interface MoneylineOdds extends MarketRead {
   awayOddsAmerican: number | null;
   homeOddsAmerican: number | null;
 }
 
-export interface SpreadOdds {
-  at: Stamps;
+export interface SpreadOdds extends MarketRead {
   /** The home team's handicap, as stored: negative where home is favoured. */
   homeLine: number | null;
   /** The negative of `homeLine`, as served. */
@@ -77,8 +82,7 @@ export interface SpreadOdds {
   homeOddsAmerican: number | null;
 }
 
-export interface TotalOdds {
-  at: Stamps;
+export interface TotalOdds extends MarketRead {
   line: number | null;
   overOddsAmerican: number | null;
   underOddsAmerican: number | null;
@@ -177,20 +181,30 @@ function readRow(body: unknown, key: string): GameRow & { teams: { home: { name:
   };
 }
 
-function readOdds(body: unknown, key: string): GameOdds {
+/**
+ * What a market's object holds beside its numbers: its three times, and the feed's reason for having no number where it
+ * gives one as text. The reason decides nothing, so an answer without it, or with it in another form, is read as whole.
+ */
+function besides(o: Record<string, unknown>, where: string, shown: (text: string) => string): MarketRead {
+  const { blend } = o;
+  const reason: unknown = typeof blend === 'object' && blend !== null && 'noNumberReason' in blend ? blend.noNumberReason : null;
+  return { at: stamps(o, where), ...(typeof reason === 'string' ? { noNumberReason: shown(reason) } : {}) };
+}
+
+function readOdds(body: unknown, key: string, shown: (text: string) => string): GameOdds {
   const o = obj(body, 'odds');
   const gameId = str(o, 'gameId', 'odds');
   if (gameId !== key) throw new Fault('odds.gameId: the numbers are for another key');
   const odds = obj(need(o, 'odds', 'odds'), 'odds.odds');
-  const moneyline = market(odds, 'moneyline', (m, w) => ({ at: stamps(m, w), awayOddsAmerican: num(m, 'awayOddsAmerican', w), homeOddsAmerican: num(m, 'homeOddsAmerican', w) }));
+  const moneyline = market(odds, 'moneyline', (m, w) => ({ ...besides(m, w, shown), awayOddsAmerican: num(m, 'awayOddsAmerican', w), homeOddsAmerican: num(m, 'homeOddsAmerican', w) }));
   const spread = market(odds, 'spread', (m, w) => {
     const homeLine = num(m, 'homeLine', w);
     const awayLine = num(m, 'awayLine', w);
     // The away line is the negative of the home line, and null with it: numbers that disagree are not read.
     if ((homeLine === null) !== (awayLine === null) || (homeLine !== null && awayLine !== -homeLine)) throw new Fault(`${w}.awayLine: not the negative of homeLine`);
-    return { at: stamps(m, w), homeLine, awayLine, awayOddsAmerican: num(m, 'awayOddsAmerican', w), homeOddsAmerican: num(m, 'homeOddsAmerican', w) };
+    return { ...besides(m, w, shown), homeLine, awayLine, awayOddsAmerican: num(m, 'awayOddsAmerican', w), homeOddsAmerican: num(m, 'homeOddsAmerican', w) };
   });
-  const total = market(odds, 'total', (m, w) => ({ at: stamps(m, w), line: num(m, 'line', w), overOddsAmerican: num(m, 'overOddsAmerican', w), underOddsAmerican: num(m, 'underOddsAmerican', w) }));
+  const total = market(odds, 'total', (m, w) => ({ ...besides(m, w, shown), line: num(m, 'line', w), overOddsAmerican: num(m, 'overOddsAmerican', w), underOddsAmerican: num(m, 'underOddsAmerican', w) }));
   return { gameId, moneyline, spread, total };
 }
 
@@ -278,6 +292,6 @@ export class FeedClient {
   async gameOdds(key: string): Promise<OddsAnswer> {
     const segment = segmentOf(key);
     if (typeof segment !== 'string') return segment;
-    return this.#route(`/v1/games/${segment}/odds`, (body): OddsAnswer => ({ kind: 'odds', status: 200, ...readOdds(body, key) }));
+    return this.#route(`/v1/games/${segment}/odds`, (body): OddsAnswer => ({ kind: 'odds', status: 200, ...readOdds(body, key, (text) => this.#url.hide(shortened(text))) }));
   }
 }

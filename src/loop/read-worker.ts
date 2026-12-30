@@ -9,8 +9,8 @@ import { readPhase } from './reads.js';
 
 /**
  * The read worker: one pass's read phase, in a thread the controller can end at its budget. It is given the node's and
- * the feed's addresses and the pass's read input, and posts back one outcome named by the pass's id. It holds no
- * signer and no courier, writes no event or state, and posts and stops nothing.
+ * the feed's addresses and the pass's read input, and posts back each game's odds as they are read, then one outcome,
+ * each named by the pass's id. It holds no signer and no courier, writes no event or state, and posts and stops nothing.
  */
 async function main(): Promise<void> {
   const port = parentPort;
@@ -22,8 +22,9 @@ async function main(): Promise<void> {
   }
   const node = new ChainNode({ url: new Url(data.nodeUrl), timeoutMs: REQUEST_TIMEOUT_MS, batchSize: NODE_BATCH });
   const feed = new FeedClient({ url: new Url(data.feedUrl), timeoutMs: REQUEST_TIMEOUT_MS });
-  const outcome = await readPhase(data.input, { node, feed });
-  port.postMessage({ passId: data.input.passId, outcome });
+  const { passId } = data.input;
+  const outcome = await readPhase(data.input, { node, feed }, (odds) => port.postMessage({ passId, odds }));
+  port.postMessage({ passId, outcome });
 }
 
 void main();

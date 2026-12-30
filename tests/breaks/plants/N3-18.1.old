@@ -1,0 +1,1 @@
+      return reason === null ? [] : [{ hash: s.orderHash, reason }];

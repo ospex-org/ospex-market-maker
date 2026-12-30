@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 
 import { READ_WORKER_HEAP_MB, READ_WORKER_YOUNG_MB } from './limits.js';
-import type { ReadInput, ReadOutcome, ReadResult } from './reads.js';
+import type { GameOddsRead, ReadInput, ReadOutcome, ReadResult } from './reads.js';
 
 /** What the read worker is started with: the read input, and the node's and the feed's addresses as text. */
 export interface WorkerInput {
@@ -21,7 +21,19 @@ export function isWorkerInput(value: unknown): value is WorkerInput {
   return typeof i.passId === 'number';
 }
 
-/** The worker's one message: the pass it read for, and its outcome. */
+/** A worker's message before its last: the pass it reads for, and one game's odds as it read them. */
+interface OddsMessage {
+  passId: number;
+  odds: GameOddsRead;
+}
+
+function isOddsMessage(value: unknown): value is OddsMessage {
+  if (typeof value !== 'object' || value === null) return false;
+  const v: { passId?: unknown; odds?: unknown } = value;
+  return typeof v.passId === 'number' && typeof v.odds === 'object' && v.odds !== null;
+}
+
+/** The worker's last message: the pass it read for, and its outcome. */
 interface PhaseMessage {
   passId: number;
   outcome: ReadOutcome;
@@ -38,10 +50,13 @@ function isPhaseMessage(value: unknown): value is PhaseMessage {
 /** Why a read phase ended without a result the pass may use. */
 export type IncompleteCause = 'budget' | 'worker' | 'read' | 'late' | 'otherPass';
 
-/** The read phase's end: a complete result inside the budget, or incomplete with why, and its elapsed time either way. */
+/**
+ * The read phase's end: a complete result inside the budget, or incomplete with why and each game's odds read before it
+ * ended; and its elapsed time either way.
+ */
 export type PhaseOutcome =
   | { kind: 'read'; result: ReadResult; elapsedMs: number }
-  | { kind: 'incomplete'; cause: IncompleteCause; detail: string; elapsedMs: number };
+  | { kind: 'incomplete'; cause: IncompleteCause; detail: string; odds: GameOddsRead[]; elapsedMs: number };
 
 export interface PhaseOptions {
   /** The budget, in milliseconds, from the pass's start. */
@@ -83,12 +98,14 @@ type Settled = { kind: 'message'; value: unknown } | { kind: 'error'; detail: st
  * At the budget the worker is ended, whatever it is doing, and its end is awaited before this returns: no two read
  * phases ever run at once. A worker that fails, runs out of its memory bound, or exits without an answer gives an
  * incomplete phase. A result is taken only from this pass's worker, and only if the clock is still inside the budget
- * when it is taken: a late one is discarded.
+ * when it is taken: a late one is discarded. The odds this pass's worker handed over come with an incomplete phase.
  */
 export async function runReadPhase(data: WorkerInput, opts: PhaseOptions): Promise<PhaseOutcome> {
   const elapsed = (): number => opts.now() - opts.started;
+  const odds: GameOddsRead[] = [];
+  const incomplete = (cause: IncompleteCause, detail: string, elapsedMs: number): PhaseOutcome => ({ kind: 'incomplete', cause, detail, odds, elapsedMs });
   const left = opts.budgetMs - elapsed();
-  if (left <= 0) return { kind: 'incomplete', cause: 'budget', detail: 'the read budget was spent before the read phase began', elapsedMs: elapsed() };
+  if (left <= 0) return incomplete('budget', 'the read budget was spent before the read phase began', elapsed());
   const worker = startWorker(opts.workerFile ?? readWorkerFile(), data, opts.heapMb ?? READ_WORKER_HEAP_MB);
   const settled = await new Promise<Settled>((resolve) => {
     const timer = setTimeout(() => resolve({ kind: 'budget' }), left);
@@ -96,7 +113,10 @@ export async function runReadPhase(data: WorkerInput, opts: PhaseOptions): Promi
       clearTimeout(timer);
       resolve(s);
     };
-    worker.once('message', (value: unknown) => done({ kind: 'message', value }));
+    worker.on('message', (value: unknown) => {
+      if (!isOddsMessage(value)) done({ kind: 'message', value });
+      else if (value.passId === data.input.passId) odds.push(value.odds);
+    });
     worker.once('error', (err: Error) => {
       const code = 'code' in err ? err.code : undefined;
       done({ kind: 'error', detail: typeof code === 'string' ? code : err.name });
@@ -105,13 +125,13 @@ export async function runReadPhase(data: WorkerInput, opts: PhaseOptions): Promi
   });
   await worker.terminate();
   const ms = elapsed();
-  if (settled.kind === 'budget') return { kind: 'incomplete', cause: 'budget', detail: `the read phase passed its budget of ${opts.budgetMs} ms`, elapsedMs: ms };
-  if (settled.kind === 'error') return { kind: 'incomplete', cause: 'worker', detail: `the read worker failed: ${settled.detail}`, elapsedMs: ms };
-  if (settled.kind === 'exit') return { kind: 'incomplete', cause: 'worker', detail: `the read worker exited with code ${settled.code} and no answer`, elapsedMs: ms };
-  if (!isPhaseMessage(settled.value)) return { kind: 'incomplete', cause: 'worker', detail: 'the read worker answered in an unknown form', elapsedMs: ms };
-  if (settled.value.passId !== data.input.passId) return { kind: 'incomplete', cause: 'otherPass', detail: `an answer for pass ${settled.value.passId} came to pass ${data.input.passId}`, elapsedMs: ms };
-  if (ms > opts.budgetMs) return { kind: 'incomplete', cause: 'late', detail: `the read phase's answer came at ${ms} ms, past its budget of ${opts.budgetMs} ms`, elapsedMs: ms };
+  if (settled.kind === 'budget') return incomplete('budget', `the read phase passed its budget of ${opts.budgetMs} ms`, ms);
+  if (settled.kind === 'error') return incomplete('worker', `the read worker failed: ${settled.detail}`, ms);
+  if (settled.kind === 'exit') return incomplete('worker', `the read worker exited with code ${settled.code} and no answer`, ms);
+  if (!isPhaseMessage(settled.value)) return incomplete('worker', 'the read worker answered in an unknown form', ms);
+  if (settled.value.passId !== data.input.passId) return incomplete('otherPass', `an answer for pass ${settled.value.passId} came to pass ${data.input.passId}`, ms);
+  if (ms > opts.budgetMs) return incomplete('late', `the read phase's answer came at ${ms} ms, past its budget of ${opts.budgetMs} ms`, ms);
   const outcome = settled.value.outcome;
-  if (outcome.kind === 'incomplete') return { kind: 'incomplete', cause: 'read', detail: outcome.detail, elapsedMs: ms };
+  if (outcome.kind === 'incomplete') return incomplete('read', outcome.detail, ms);
   return { kind: 'read', result: outcome.result, elapsedMs: ms };
 }

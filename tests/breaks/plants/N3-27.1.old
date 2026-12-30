@@ -1,0 +1,1 @@
+const answer: PostAnswer = this.#isStillQuoted(r, s.stored) ? await this.#deps.courier.post('rest', s.order, s.signature) : { kind: 'notSent', detail: 'no longer quoted' };

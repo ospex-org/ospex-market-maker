@@ -1,0 +1,1 @@
+BigInt(seen.readAtMs) * MICROS_PER_MS

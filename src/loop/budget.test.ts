@@ -110,3 +110,21 @@ describe('the read budget', () => {
     }
   }, 40_000);
 });
+
+describe('the odds a read worker hands over before it ends', () => {
+  it('come with a phase that ends at the budget: only this pass’s own, in the order they were read', async () => {
+    const out = await runReadPhase(input(21), { budgetMs: 2_000, started: realClock.now(), now: realClock.now, workerFile: fixture('odds-then-hangs') });
+    expect(out).toMatchObject({ kind: 'incomplete', cause: 'budget' });
+    if (out.kind === 'incomplete') expect(out.odds).toEqual([{ gameId: 1n, answer: { kind: 'notFound', status: 404 } }, { gameId: 2n, answer: { kind: 'notFound', status: 404 } }]);
+  });
+
+  it('do not end the phase, and are not its result: the answer after them is taken whole', async () => {
+    const out = await runReadPhase(input(22), { budgetMs: 10_000, started: realClock.now(), now: realClock.now, workerFile: fixture('odds-then-answers') });
+    expect(out).toMatchObject({ kind: 'read', result: { passId: 22 } });
+  });
+
+  it('are none where the phase never began', async () => {
+    const out = await runReadPhase(input(23), { budgetMs: 10_000, started: 0, now: () => 10_000, workerFile: fixture('odds-then-hangs') });
+    expect(out).toMatchObject({ kind: 'incomplete', cause: 'budget', odds: [] });
+  });
+});

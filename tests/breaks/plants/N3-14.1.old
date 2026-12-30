@@ -1,0 +1,1 @@
+      else if (value.passId === data.input.passId) odds.push(value.odds);

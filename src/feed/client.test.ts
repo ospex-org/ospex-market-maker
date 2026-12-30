@@ -478,3 +478,36 @@ describe('times', () => {
     for (const bad of ['2026-11-31T00:00:00+00:00', '2026-12-09T24:00:00+00:00', '2026-12-09T23:41:30', '2026-12-09 23:41:30+00:00', '2026-12-09T23:41:30.1234567+00:00', '']) expect(readInstant(bad), bad).toBeNull();
   });
 });
+
+describe('why a market has no number', () => {
+  /** Example (b) with its spread's prices null and one more field on it, as given. */
+  const withBlend = (blend: string): string => EXAMPLE_B.replace('"market": "spread",', `"market": "spread", ${blend}`);
+
+  it('the feed’s words come with that market, and with no other', async () => {
+    odds.set(KEY, withBlend('"blend": { "sourcesAtLine": 1, "sourcesCounted": 2, "noNumberReason": "too few sources" },'));
+    const answer = await feed().gameOdds(KEY);
+    if (answer.kind !== 'odds') throw new Error(answer.kind);
+    expect([answer.spread?.noNumberReason, answer.moneyline?.noNumberReason]).toEqual(['too few sources', undefined]);
+  });
+
+  it('none given, or given in another form: the numbers are read as they are, and no words come with them', async () => {
+    for (const blend of ['', '"blend": null,', '"blend": {},', '"blend": { "noNumberReason": null },', '"blend": { "noNumberReason": 7 },', '"blend": "too few sources",', '"blend": [1],']) {
+      odds.set(KEY, withBlend(blend));
+      const answer = await feed().gameOdds(KEY);
+      if (answer.kind !== 'odds') throw new Error(`${blend}: ${answer.kind}`);
+      expect(answer.spread, blend).not.toHaveProperty('noNumberReason');
+      expect(answer.spread?.homeOddsAmerican, blend).toBeNull();
+    }
+  });
+
+  it('words of any length or content: cleaned, cut short, and with no part of the feed’s URL', async () => {
+    const seenWords = [];
+    for (const words of ['a price\ntoo long to show', 'x'.repeat(41), base]) {
+      odds.set(KEY, withBlend(`"blend": { "noNumberReason": ${JSON.stringify(words)} },`));
+      const answer = await feed().gameOdds(KEY);
+      if (answer.kind !== 'odds') throw new Error(answer.kind);
+      seenWords.push(answer.spread?.noNumberReason);
+    }
+    expect(seenWords).toEqual(['a price?too long to show', `${'x'.repeat(40)}…`, '[url hidden]…']);
+  });
+});

@@ -205,7 +205,7 @@ describe("the money holds' reports", () => {
     const { writer } = records();
     const report = reports();
     const episodes = new Episodes(writer, report.command, () => 0, { write: () => true });
-    for (const hold of ['floor', 'budget', 'version', 'registration', 'stale'] as const) {
+    for (const hold of ['floor', 'budget', 'version', 'registration'] as const) {
       episodes.held(hold, 'key', {});
       episodes.released(hold, 'key');
     }

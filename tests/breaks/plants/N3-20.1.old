@@ -1,0 +1,1 @@
+  return micros > 0n ? Number(micros / MICROS) : 0;

@@ -9,8 +9,11 @@ import type { StoredReservation } from '../state/v3/index.js';
 import { FIVE_MINUTES, TEN_MINUTES } from './limits.js';
 import { lineOfPrice } from './markets.js';
 
-/** Why a quote is stopped: its number moved, its line moved, its re-sign is due, its line is done, or its game is not quoted. */
-export type StopReason = 'move' | 'oldLine' | 'resign' | 'lineDone' | 'game' | 'start' | 'shutdown';
+/** Why a market has no number to quote from: the board shows none, or the last one is past the operator's ceiling. */
+export type NumberGone = 'noNumber' | 'stale';
+
+/** Why a quote is stopped: its number moved, is gone or is too old, its line moved, its re-sign is due, its line is done, or its game is not quoted. */
+export type StopReason = 'move' | 'oldLine' | 'resign' | 'lineDone' | 'game' | 'start' | 'shutdown' | NumberGone;
 
 /** The stops whose quotes the maker means to replace: after them comes the immediate pass. */
 const REPLACED: ReadonlySet<StopReason> = new Set(['move', 'oldLine', 'resign']);
@@ -108,6 +111,12 @@ export function isOnMarket(r: StoredReservation, gameId: bigint, scorer: Address
   return r.gameId === gameId && getAddress(r.scorer) === getAddress(scorer);
 }
 
+/** Whether a stored signature is at a market's price: on its line, at its side's tick. */
+export function isAtPrice(r: StoredReservation, price: Extract<MarketPrice, { kind: 'priced' }>): boolean {
+  const side = price.sides[sideOf(r)];
+  return r.lineTicks === price.lineTicks && side.kind === 'tick' && side.tick === r.oddsTick;
+}
+
 /** A stored signature as the ledger counts it, its fills given apart. */
 export function asReservation(r: StoredReservation, filled: bigint): Reservation {
   return {
@@ -197,11 +206,7 @@ export function decide(input: DecideInput, counted: readonly Reservation[]): Dec
         done.push(line);
         continue;
       }
-      const tickOf = (side: SideIndex): number | null => {
-        const s = price.sides[side];
-        return s.kind === 'tick' ? s.tick : null;
-      };
-      const moved = live.some((r) => r.oddsTick !== tickOf(sideOf(r)));
+      const moved = live.some((r) => !isAtPrice(r, price));
       const resigned = new Set<SideIndex>();
       for (const r of live) {
         if (moved) stop(r, 'move');

@@ -14,12 +14,13 @@ import { printLifecycle, type EventWriter } from '../records/index.js';
 import type { Settings } from '../settings/index.js';
 import { fillLineWriter, recordDropped, recordFills, type MakerState, type StoredReservation, type StoredTrip } from '../state/v3/index.js';
 import type { PhaseOutcome } from './budget.js';
-import { asReservation, bookOf, decide, isOnMarket, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type StopReason, type Want, type WantKind } from './decide.js';
+import { asReservation, bookOf, decide, isOnMarket, isAtPrice, isPending, isReplaced, lineOfStored, marketSideKey, sideOf, type ChosenGame, type NumberGone, type StopReason, type StopWanted, type Want, type WantKind } from './decide.js';
 import { runReport, type Episodes } from './episodes.js';
 import { readInventory } from './inventory.js';
 import { MS_PER_SECOND, OWN_GRANT, STOP_BATCH } from './limits.js';
-import { distinctLines, lineOfPrice, marketOf, priceGame } from './markets.js';
-import type { BlockMark, ReadInput, ReadResult } from './reads.js';
+import { distinctLines, lineOfPrice, marketOf, priceGame, scorerOf } from './markets.js';
+import { ageSecondsOf, marketIdOf, MICROS, notPulledDetail, numberText, outcomeOf, stampsText, type Gone, type PriceSeen, type PullOutcome, type Unpriced, type Withdrawal } from './numbers.js';
+import type { BlockMark, GameOddsRead, ReadInput, ReadResult } from './reads.js';
 import { fillSettlement, marketKey, OUTCOME, type MarketAt } from './settle.js';
 
 /** The courier as the pass uses it: post, stop, a record by hash, a game's and a market's pages, and the status. */
@@ -45,13 +46,6 @@ export interface PassDeps {
   out: { write(text: string): unknown };
 }
 
-/** A market's last priced numbers, with its game and when the maker read them. */
-export interface PriceSeen {
-  gameId: bigint;
-  price: Extract<MarketPrice, { kind: 'priced' }>;
-  readAtMs: number;
-}
-
 /** The start's stops: whether the book's inventory is read, and the hashes the start stops that still have no answer. */
 export interface StartStops {
   inventory: 'pending' | 'done';
@@ -75,6 +69,8 @@ export interface LoopMemory {
   matchTimes: Map<bigint, bigint>;
   /** Each market's last priced numbers, by game and market, while its game is on the open list. */
   prices: Map<string, PriceSeen>;
+  /** Each market with no number to quote from, by game and market, while its game is on the open list. */
+  gone: Map<string, Gone>;
   /** Each market's refusals as last recorded, by game and market: recorded again only when they change. */
   refused: Map<string, string>;
   /** A side that lost a clock race, with the header that lost: signed again only from a newer one. */
@@ -104,6 +100,7 @@ export function freshMemory(): LoopMemory {
     tied: new Map(),
     matchTimes: new Map(),
     prices: new Map(),
+    gone: new Map(),
     refused: new Map(),
     lostRace: new Map(),
     spent: new Map(),
@@ -128,9 +125,6 @@ export interface PassReport {
 
 /** The statuses at which a game has ended: scored, voided or released. */
 const ENDED: ReadonlySet<number> = new Set([GAME_STATUS.scored, GAME_STATUS.voided, GAME_STATUS.released]);
-
-/** Micro-seconds in a second: the feed's instants are in micro-seconds. */
-const MICROS = 1_000_000n;
 
 /** The final block before any is seen: below every block, so every fill is above it. */
 const NO_FINAL_BLOCK = -1n;
@@ -186,13 +180,23 @@ function handOffText(handOff: HandOff | null): Record<string, unknown> | null {
   return handOff === null ? null : { txHash: handOff.txHash, state: handOff.state, bet: handOff.bet, block: blockText(handOff.block) };
 }
 
+/** Whether a stored quote is up at the courier, or could be: live, or with its post's or its stop's answer not known. */
+function isUp(s: StoredReservation): boolean {
+  return s.state === 'live' || isPending(s);
+}
+
+/** What a quote's pull came to, as text for an event. */
+function pullText(came: PullOutcome): Record<string, unknown> {
+  return came.outcome === 'handedOff' ? { ...came, handOff: handOffText(came.handOff) } : { ...came };
+}
+
 /**
  * One pass, in this order: the courier's published reporters; the read phase under its budget; the header
- * order; the fills; the reservations reconciled and released; the tie and the prices; the cap at the reconciled cut;
- * the decision; the stops and their answers; every signature signed and recorded before the first post; the posts and
- * their answers; then a courier block seen after the stops' answers, for the immediate pass. An unreadable status, an
- * incomplete read or a header behind signs nothing, sends the stops still unanswered again, and keeps every counted
- * signature counted.
+ * order; the fills; the numbers read; the reservations reconciled and released; the tie and the prices; the cap at the
+ * reconciled cut; the decision; the stops and their answers; every signature signed and recorded before the first post;
+ * the posts and their answers; then a courier block seen after the stops' answers, for the immediate pass. An unreadable
+ * status, an incomplete read or a header behind signs nothing, stops the quotes of every market it knows to have no
+ * number, sends the stops still unanswered again, and keeps every counted signature counted.
  */
 export async function runPass(state0: MakerState, memory: LoopMemory, deps: PassDeps): Promise<{ state: MakerState; report: PassReport }> {
   memory.passId += 1;
@@ -201,18 +205,18 @@ export async function runPass(state0: MakerState, memory: LoopMemory, deps: Pass
   const status = await deps.courier.status();
   if (status.kind !== 'status') {
     deps.episodes.notWorking('courier', `the status read was ${status.kind}`);
-    return work.incomplete(`the courier's status: ${status.kind}`);
+    return work.incomplete(`the courier's status: ${status.kind}`, []);
   }
   deps.episodes.working('courier');
   const phase = await deps.read(work.readInput(status.reporters), started);
   if (phase.kind === 'incomplete') {
     deps.episodes.notWorking('chain', `${phase.detail} (${phase.elapsedMs} ms)`);
-    return work.incomplete(phase.detail);
+    return work.incomplete(phase.detail, phase.odds);
   }
   const r = phase.result;
   if (r.H.number < memory.lastHeader || r.H.number < memory.watermark) {
     deps.episodes.notWorking('chain', `the header ${r.H.number} is behind the last header ${memory.lastHeader} or the courier's block ${memory.watermark}`);
-    return work.incomplete('the header is behind');
+    return work.incomplete('the header is behind', r.odds);
   }
   deps.episodes.working('chain');
   return work.complete(r);
@@ -235,6 +239,10 @@ class PassWork {
   #blockAfterAnswers: bigint | null = null;
   /** Whether a stop this pass, of a quote to be replaced, was answered. */
   #replacedAnswered = false;
+  /** The numbers this pass took from their markets. */
+  readonly #withdrawn: Withdrawal[] = [];
+  /** What each stop sent this pass came to, by lowercase hash. */
+  readonly #outcomes = new Map<string, PullOutcome>();
   /** The hold's current operation, read once from the journal for this pass; null where there is no hold. */
   readonly #operation: OperationRead | null;
 
@@ -328,11 +336,15 @@ class PassWork {
     if (added.length > 0) this.state = { ...this.state, settled: [...this.state.settled, ...added] };
   }
 
-  /** An incomplete pass: the stops still unanswered are sent again, and nothing is signed. */
-  async incomplete(detail: string): Promise<{ state: MakerState; report: PassReport }> {
+  /**
+   * An incomplete pass, with the odds it had read before it ended: the quotes of every market with no number to quote from
+   * are stopped, the stops still unanswered are sent again, and nothing is signed.
+   */
+  async incomplete(detail: string, odds: readonly GameOddsRead[]): Promise<{ state: MakerState; report: PassReport }> {
     const hold = this.state.hold;
     if (hold !== null) this.#deps.episodes.recordsHeld(hold.id, hold.lastRead ?? 'nothing read yet');
-    const stopped = await this.sendStops([]);
+    this.#keepNumbers(odds);
+    const stopped = await this.#stopAndTell(this.#pulls());
     await this.blockAfterStops();
     return { state: this.state, report: { kind: 'incomplete', detail, waitFor: null, stopped, signed: 0, posted: 0 } };
   }
@@ -347,10 +359,12 @@ class PassWork {
     for (const [hash, expiry] of m.spent) if (expiry <= r.H.timestamp) m.spent.delete(hash);
     this.#recordFills(r);
     this.#settleGames(r);
+    this.#keepNumbers(r.odds);
+    this.#keepTies(r);
     await this.#reconcile(r);
     const startStops = await this.#startInventory(r);
     this.#hold(r);
-    const chosen = this.#tieAndPrice(r);
+    const chosen = this.#gamesToQuote(r);
     const trip = this.#cap(r);
     const decision = decide(
       {
@@ -371,7 +385,9 @@ class PassWork {
     );
     for (const line of decision.done) this.#lineDone(line);
     const starting = new Set(startStops.map((s) => lower(s.hash)));
-    const stopped = await this.sendStops([...decision.stops.filter((s) => !starting.has(lower(s.hash))), ...startStops]);
+    const decided = [...decision.stops.filter((s) => !starting.has(lower(s.hash))), ...startStops];
+    const named = new Set(decided.map((s) => lower(s.hash)));
+    const stopped = await this.#stopAndTell([...decided, ...this.#pulls().filter((s) => !named.has(lower(s.hash)))]);
     const signed = await this.#signAll(r, decision.wants, trip);
     const posted = await this.#postAll(r, signed);
     const block = await this.blockAfterStops();
@@ -426,9 +442,172 @@ class PassWork {
   }
 
   /**
+   * Keeps what the odds read say of each market: a priced number replaces the last one, and a refusal takes it away. Then
+   * takes away each number too old to quote from, where a quote is up or unanswered. A number taken away is told once the
+   * pass's stops are answered, and nothing more is written of its market until it has a number to quote from again, which is
+   * written here.
+   */
+  #keepNumbers(odds: readonly GameOddsRead[]): void {
+    const m = this.#memory;
+    const readAtMs = this.#deps.now().getTime();
+    for (const { gameId, answer } of odds) {
+      if (answer.kind !== 'odds') continue;
+      for (const p of priceGame(answer, this.#deps.settings.marginBps)) {
+        const id = marketIdOf(gameId, p.market);
+        const read = answer[p.market];
+        const gone = m.gone.get(id);
+        const was = m.prices.get(id);
+        if (p.kind === 'priced' && read !== null) {
+          const seen: PriceSeen = { gameId, key: answer.gameId, price: p, at: read.at, readAtMs };
+          m.prices.set(id, seen);
+          this.#recordRefusals(gameId, p);
+          if (gone === undefined || this.#tooOld(seen)) continue;
+          if (gone.was !== null) this.#tellBack(gone, gone.was, seen);
+          m.gone.delete(id);
+        } else if (p.kind === 'refused') {
+          m.prices.delete(id);
+          if (gone === undefined && was !== undefined) {
+            this.#withdraw(id, was, 'noNumber', { refusal: p.reason, boardReason: read?.noNumberReason ?? null, served: p.served, at: read?.at ?? null });
+          } else if (gone === undefined || gone.was === null) {
+            m.gone.set(id, { gameId, why: 'noNumber', sinceMs: gone?.sinceMs ?? readAtMs, was: null });
+            this.#recordRefusals(gameId, p);
+          }
+        }
+      }
+    }
+    for (const s of this.res) {
+      const id = this.#marketIdOfStored(s);
+      if (id !== null && isUp(s)) this.#judgeAge(id);
+    }
+  }
+
+  /** Whether a number is older than the operator's ceiling, by the board's fetch; never while the ceiling is off. */
+  #tooOld(seen: PriceSeen): boolean {
+    const { settings, now } = this.#deps;
+    return settings.stalenessCeilingSeconds !== null && ageSecondsOf(seen, now().getTime()) > settings.stalenessCeilingSeconds;
+  }
+
+  /** Takes a market's last number away once it is too old to quote from, unless one was taken away and is not back. */
+  #judgeAge(id: string): void {
+    const seen = this.#memory.prices.get(id);
+    const told = (this.#memory.gone.get(id)?.was ?? null) !== null;
+    if (seen !== undefined && this.#tooOld(seen) && !told) this.#withdraw(id, seen, 'stale', null);
+  }
+
+  /** Takes a market's number away: its quotes are stopped and none is signed there until a number is back. */
+  #withdraw(id: string, was: PriceSeen, why: NumberGone, now: Unpriced | null): void {
+    const nowMs = this.#deps.now().getTime();
+    this.#memory.gone.set(id, { gameId: was.gameId, why, sinceMs: nowMs, was });
+    this.#withdrawn.push({ was, why, ageSeconds: ageSecondsOf(was, nowMs), now });
+  }
+
+  /** What names a market in an event, in the order a count reads it: the league, null before a complete pass has read its game, then the market and the game. */
+  #marketNamed(gameId: bigint, market: Market | null): Record<string, unknown> {
+    return { league: this.#memory.identities.get(gameId)?.league ?? null, market, gameId: gameId.toString() };
+  }
+
+  /** A market has a number to quote from again: written once, with why it had none, the one before it and how long it was gone. */
+  #tellBack(gone: Gone, was: PriceSeen, seen: PriceSeen): void {
+    this.#deps.writer.write('numberBack', {
+      ...this.#marketNamed(seen.gameId, seen.price.market),
+      key: seen.key,
+      reason: gone.why,
+      goneAt: new Date(gone.sinceMs).toISOString(),
+      goneSeconds: Math.floor((seen.readAtMs - gone.sinceMs) / MS_PER_SECOND),
+      was: numberText(was),
+      now: numberText(seen),
+    });
+  }
+
+  /** The market a stored quote is on, by its scorer; null for a scorer outside the set. */
+  #marketOfStored(s: StoredReservation): Market | null {
+    return marketOf(this.#deps.set, getAddress(s.scorer));
+  }
+
+  /** The key of the market a stored quote is on; null for a scorer outside the set. */
+  #marketIdOfStored(s: StoredReservation): string | null {
+    const market = this.#marketOfStored(s);
+    return market === null ? null : marketIdOf(s.gameId, market);
+  }
+
+  /** Why the market a stored quote is on has no number to quote from, or null where it has one. */
+  #goneFor(s: StoredReservation): NumberGone | null {
+    return this.#memory.gone.get(this.#marketIdOfStored(s) ?? '')?.why ?? null;
+  }
+
+  /**
+   * Whether a stored quote is one the maker still quotes: its game open and tied, and its line and tick those of the
+   * number its market is quoted from, which is not too old at this moment.
+   */
+  #isStillQuoted(r: ReadResult, s: StoredReservation): boolean {
+    const m = this.#memory;
+    const id = this.#marketIdOfStored(s);
+    const seen = id === null || m.gone.has(id) ? undefined : m.prices.get(id);
+    return seen !== undefined && !this.#tooOld(seen) && isAtPrice(s, seen.price) && !this.#untied(r).includes(s.gameId);
+  }
+
+  /** The live quotes on every market with no number to quote from, each to be stopped with why. */
+  #pulls(): StopWanted[] {
+    return this.res.flatMap((s) => {
+      const reason = s.state === 'live' ? this.#goneFor(s) : null;
+      return reason === null ? [] : [{ hash: s.orderHash, reason }];
+    });
+  }
+
+  /**
+   * Sends the pass's stops, then tells what they came to where a market has no number to quote from: one line for each
+   * number taken away this pass, with every quote its market had up or unanswered; and one for each quote so pulled that
+   * the courier refused to stop or did not answer for.
+   */
+  async #stopAndTell(stops: readonly StopWanted[]): Promise<number> {
+    const { set, writer, out } = this.#deps;
+    const up = this.res.filter(isUp);
+    const gone = this.#withdrawn.map((w) => ({ w, quotes: up.filter((s) => isOnMarket(s, w.was.gameId, scorerOf(set, w.was.price.market))) }));
+    const named = new Set(stops.map((s) => lower(s.hash)));
+    const pulled = new Set([...gone.flatMap((g) => g.quotes), ...up.filter((s) => named.has(lower(s.orderHash)) && this.#goneFor(s) !== null)]);
+    const stopped = await this.sendStops(stops);
+    const filled = filledByHash(this.state.fills);
+    const full = new Set(this.#counted().filter((c) => remaining(c) === 0n).map((c) => lower(c.orderHash)));
+    const cameTo = (s: StoredReservation): PullOutcome => {
+      const hash = lower(s.orderHash);
+      if (full.has(hash)) return { outcome: 'filled' };
+      return this.#outcomes.get(hash) ?? (this.#memory.stopRefused.has(hash) ? { outcome: 'refused', code: null } : { outcome: 'notReached' });
+    };
+    const told = (s: StoredReservation): Record<string, unknown> => ({
+      orderHash: s.orderHash,
+      expiry: s.expiry.toString(),
+      stake: s.riskAmount.toString(),
+      filled: (filled.get(lower(s.orderHash)) ?? 0n).toString(),
+      ...pullText(cameTo(s)),
+    });
+    for (const { w, quotes } of gone) {
+      writer.write('numberWithdrawn', {
+        ...this.#marketNamed(w.was.gameId, w.was.price.market),
+        key: w.was.key,
+        reason: w.why,
+        refusal: w.now?.refusal ?? null,
+        boardReason: w.now?.boardReason ?? null,
+        ageSeconds: w.ageSeconds,
+        was: numberText(w.was),
+        now: w.now === null ? null : { served: w.now.served, stamps: w.now.at === null ? null : stampsText(w.now.at) },
+        pulled: quotes.map(told),
+      });
+    }
+    for (const s of pulled) {
+      const { outcome } = cameTo(s);
+      if (outcome !== 'refused' && outcome !== 'notReached') continue;
+      const detail = notPulledDetail(s.orderHash, s.expiry);
+      writer.write('quoteNotPulled', { ...this.#marketNamed(s.gameId, this.#marketOfStored(s)), reason: this.#goneFor(s), ...told(s), detail });
+      printLifecycle('quote not pulled', detail, out);
+    }
+    return stopped;
+  }
+
+  /**
    * Each post with no known answer is read back by its hash; a 404 resolves nothing, and an order this process signed
-   * is then posted again as it is, under the same hash. Then each reservation released at this cut, or wholly filled
-   * with every fill of it at or under the final tip, leaves the ledger.
+   * is then posted again as it is, under the same hash, only while the maker still quotes that line and tick. One not
+   * posted again stays counted, and its market waits, until it is released. Then each reservation released at this cut,
+   * or wholly filled with every fill of it at or under the final tip, leaves the ledger.
    */
   async #reconcile(r: ReadResult): Promise<void> {
     const { courier } = this.#deps;
@@ -438,7 +617,7 @@ class PassWork {
       if (answer.kind === 'record') this.#settle(s, stateOfRecord(answer.record));
       else if (answer.kind === 'stoppedAhead') this.#settle(s, 'stopped');
       else {
-        const kept = this.#memory.signatures.get(lower(s.orderHash));
+        const kept = this.#isStillQuoted(r, s) ? this.#memory.signatures.get(lower(s.orderHash)) : undefined;
         if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
       }
     }
@@ -530,10 +709,10 @@ class PassWork {
     episodes.recordsHeld(hold.id, reading);
   }
 
-  /** The tie's verdicts recorded where they changed; the feed's starts and numbers kept; the games the pass quotes. */
-  #tieAndPrice(r: ReadResult): ChosenGame[] {
+  /** The tie's verdicts recorded where they changed. */
+  #keepTies(r: ReadResult): void {
     const m = this.#memory;
-    const { writer, episodes, settings } = this.#deps;
+    const { writer } = this.#deps;
     const tied = r.ties.filter((t): t is Tied => t.kind === 'tied');
     const { chosen, copies } = chooseLowest(tied);
     const chosenIds = new Set(chosen.values());
@@ -547,28 +726,25 @@ class PassWork {
       if (t.kind === 'tied') writer.write('gameTied', { gameId: t.gameId.toString(), key: t.key, chain: t.chain, feed: t.feed });
       else writer.write(before === true ? 'gameUntied' : 'gameRefused', { gameId: t.gameId.toString(), refusal: t.refusal, chain: t.chain, feed: t.feed });
     }
+  }
+
+  /** The feed's starts kept, and the numbers of the games on the open list; the games the pass quotes. */
+  #gamesToQuote(r: ReadResult): ChosenGame[] {
+    const m = this.#memory;
+    const { episodes } = this.#deps;
     for (const t of r.matchTimes) m.matchTimes.set(t.gameId, t.matchTime.epochMicros / MICROS);
-    const readAtMs = this.#deps.now().getTime();
-    let failed = 0;
-    for (const o of r.odds) {
-      if (o.answer.kind !== 'odds') {
-        if (o.answer.kind !== 'notFound') failed += 1;
-        continue;
-      }
-      for (const p of priceGame(o.answer, settings.marginBps)) {
-        if (p.kind === 'priced') m.prices.set(`${o.gameId}:${p.market}`, { gameId: o.gameId, price: p, readAtMs });
-        this.#recordRefusals(o.gameId, p);
-      }
-    }
+    const failed = r.odds.filter((o) => o.answer.kind !== 'odds' && o.answer.kind !== 'notFound').length;
     if (failed > 0) episodes.notWorking('feed', `${failed} odds reads failed`);
     else if (r.odds.length > 0) episodes.working('feed');
     const open = new Set(r.cut.openGames.map((g) => g.gameId));
-    for (const [key, seen] of m.prices) if (!open.has(seen.gameId)) m.prices.delete(key);
+    for (const kept of [m.prices, m.gone]) for (const [id, { gameId }] of kept) if (!open.has(gameId)) kept.delete(id);
     const out: ChosenGame[] = [];
     for (const open of r.cut.openGames) {
       const matchTime = m.matchTimes.get(open.gameId);
       if (m.tied.get(open.gameId) !== true || matchTime === undefined) continue;
-      const prices = MARKET_ORDER.map((k) => m.prices.get(`${open.gameId}:${k}`)?.price).filter((p): p is PriceSeen['price'] => p !== undefined);
+      const ids = MARKET_ORDER.map((k) => marketIdOf(open.gameId, k));
+      for (const id of ids) this.#judgeAge(id);
+      const prices = ids.map((id) => (m.gone.has(id) ? undefined : m.prices.get(id)?.price)).filter((p): p is PriceSeen['price'] => p !== undefined);
       out.push({ gameId: open.gameId, start: open.start, matchTime, prices });
     }
     return out;
@@ -579,7 +755,7 @@ class PassWork {
    * only when the refusals change.
    */
   #recordRefusals(gameId: bigint, p: MarketPrice): void {
-    const key = `${gameId}:${p.market}`;
+    const key = marketIdOf(gameId, p.market);
     const refusals =
       p.kind === 'refused'
         ? [{ side: null, reason: p.reason, tick: null }]
@@ -650,7 +826,7 @@ class PassWork {
    * with one handed off. A refusal is recorded and its hash stays counted until its expiry, never sent again. Any
    * other answer leaves the hash stopping, to be sent again at the next pass.
    */
-  async sendStops(fresh: ReadonlyArray<{ hash: Hex; reason: StopReason }>): Promise<number> {
+  async sendStops(fresh: readonly StopWanted[]): Promise<number> {
     const { settings, set, signer, courier, writer } = this.#deps;
     const m = this.#memory;
     this.#blockAfterAnswers = null;
@@ -672,10 +848,12 @@ class PassWork {
       const signature = await signStop(settings.account, batch, set.chainId, set.relay, signer);
       const answer = await courier.stop(settings.account, batch, signature);
       if (answer.kind !== 'answered') {
+        if (answer.kind === 'refused') for (const h of batch) this.#outcomes.set(lower(h), { outcome: 'refused', code: answer.code });
         writer.write('stopAnswer', { hashes: batch, answer: answer.kind, status: answer.kind === 'notSent' ? null : answer.status, code: answer.kind === 'refused' ? answer.code : null });
         continue;
       }
       for (const result of answer.results) {
+        this.#outcomes.set(lower(result.hash), outcomeOf(result));
         const why = reasons.get(lower(result.hash)) ?? 'again';
         m.start.open.delete(lower(result.hash));
         const wasUnknown = m.start.unknown.delete(lower(result.hash));
@@ -730,9 +908,10 @@ class PassWork {
   /**
    * Signs and records every wanted quote before any is posted, in the post order. Before each signature: no hold, the
    * version final, the relay registered, the header not behind the courier, no lost race at this header, no stop or
-   * post on its market unanswered, the number inside any staleness ceiling, the floor at H, the size from the ledger
-   * with every counted signature in it, the cap's admission and frozen room, and both money checks. The quote's event
-   * is on disk, and its reservation saved, before the next one is sized. After the last, the money holds are reported.
+   * post on its market unanswered, the number still there and inside any staleness ceiling, the floor at H, the size
+   * from the ledger with every counted signature in it, the cap's admission and frozen room, and both money checks. The
+   * quote's event is on disk, and its reservation saved, before the next one is sized. After the last, the money holds
+   * are reported.
    */
   async #signAll(r: ReadResult, wants: readonly Want[], trip: CapTrip | null): Promise<Signed[]> {
     const { settings, set, signer, writer, episodes } = this.#deps;
@@ -758,14 +937,8 @@ class PassWork {
       const lost = m.lostRace.get(sideKeyOf(want.line, want.side));
       if (lost !== undefined && r.H.number <= lost) continue;
       if (this.#marketPending(want.line)) continue;
-      const marketId = `${want.line.gameId}:${want.market}`;
-      const seen = m.prices.get(marketId);
-      const ageSeconds = seen === undefined ? 0 : Math.floor((nowMs - seen.readAtMs) / MS_PER_SECOND);
-      if (settings.stalenessCeilingSeconds !== null && ageSeconds > settings.stalenessCeilingSeconds) {
-        episodes.held('stale', marketId, { ageSeconds });
-        continue;
-      }
-      episodes.released('stale', marketId);
+      const seen = m.prices.get(marketIdOf(want.line.gameId, want.market));
+      if (seen === undefined || this.#tooOld(seen)) continue;
       const floor = r.cut.floors.find((f) => lineId(f.line) === lineId(want.line));
       if (floor === undefined) continue;
       if (floor.floor > r.H.timestamp) {
@@ -816,8 +989,9 @@ class PassWork {
         fair: { n: want.price.fair.n.toString(), d: want.price.fair.d.toString() },
         bettorAmerican: want.price.bettorAmerican,
         served: want.served,
-        numberReadAt: seen === undefined ? null : new Date(seen.readAtMs).toISOString(),
-        numberAgeSeconds: ageSeconds,
+        numberReadAt: new Date(seen.readAtMs).toISOString(),
+        numberFetchedAt: seen.at.pollCapturedAt.served,
+        numberAgeSeconds: ageSecondsOf(seen, nowMs),
         H: { number: r.H.number.toString(), hash: r.H.hash, time: r.H.timestamp.toString() },
         F: r.F.number.toString(),
         courierBlock: m.watermark.toString(),
@@ -902,11 +1076,12 @@ class PassWork {
     return false;
   }
 
-  /** Posts each signed quote in order and types each answer, then saves once. */
+  /** Posts each signed quote in order, or does not send it once the maker no longer quotes it; types each answer, then saves once. */
   async #postAll(r: ReadResult, signed: readonly Signed[]): Promise<number> {
     let posted = 0;
     for (const s of signed) {
-      if (this.#typePost(r, s.stored, await this.#deps.courier.post('rest', s.order, s.signature))) posted += 1;
+      const answer: PostAnswer = this.#isStillQuoted(r, s.stored) ? await this.#deps.courier.post('rest', s.order, s.signature) : { kind: 'notSent', detail: 'no longer quoted' };
+      if (this.#typePost(r, s.stored, answer)) posted += 1;
     }
     if (signed.length > 0) {
       this.#save();
@@ -1015,13 +1190,12 @@ function firstObserved(fill: Fill, odds: ReadResult['odds'], pricing: { set: Bet
   }
   if (price.kind === 'refused') return { passAt, unavailable: READING_UNAVAILABLE.priceRefused, refusal: price.reason, served: price.served };
   if (price.lineTicks !== fill.lineTicks) return { passAt, unavailable: READING_UNAVAILABLE.lineNotPresent, served: price.served };
-  const { upstreamLastUpdated, pollCapturedAt, changedAt } = numbers.at;
   return {
     passAt,
     source: READING_SOURCE,
     key: answer.gameId,
     served: price.served,
-    stamps: { upstreamLastUpdated: upstreamLastUpdated.served, pollCapturedAt: pollCapturedAt.served, changedAt: changedAt.served },
+    stamps: stampsText(numbers.at),
     fair: writtenFair(price.sides[sideIndex].fair),
   };
 }

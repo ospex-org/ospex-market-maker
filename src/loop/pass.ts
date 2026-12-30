@@ -56,6 +56,13 @@ export interface StartStops {
 }
 
 /** What the loop keeps between passes in memory: never a reason to sign, only to wait, to order or to skip a repeat. */
+/** A quote held back: what names it in an event, why it was first held back, and since when by the maker's clock. */
+export interface HeldBack {
+  named: Record<string, unknown>;
+  reason: StopReason;
+  sinceMs: number;
+}
+
 export interface LoopMemory {
   passId: number;
   /** The highest header a pass has used: headers never go backwards. */
@@ -83,6 +90,8 @@ export interface LoopMemory {
   replacing: Map<string, WantKind>;
   /** The orders signed by this process whose post has no known answer, by hash: replayed as they are, never re-signed. */
   signatures: Map<string, { order: OspexOrder; signature: Hex }>;
+  /** The quotes with no known answer that are not posted again, by hash: each until the maker posts it again, its answer is known or it leaves the ledger. */
+  heldBack: Map<string, HeldBack>;
   /** Hashes a stop refused: a fault in the maker's records, counted until their expiry and never sent in a stop again. */
   stopRefused: Set<string>;
   /** The lines recorded done. */
@@ -107,6 +116,7 @@ export function freshMemory(): LoopMemory {
     ended: new Map(),
     replacing: new Map(),
     signatures: new Map(),
+    heldBack: new Map(),
     stopRefused: new Set(),
     doneLines: new Set(),
     start: { inventory: 'pending', open: new Set(), unknown: new Map() },
@@ -413,6 +423,7 @@ class PassWork {
   }
 
   #drop(hash: Hex, expiry: bigint): void {
+    this.#tellHeldBackOver(hash, 'released');
     this.res = this.res.filter((s) => lower(s.orderHash) !== lower(hash));
     this.#memory.spent.set(lower(hash), expiry);
     this.#memory.signatures.delete(lower(hash));
@@ -546,6 +557,49 @@ class PassWork {
     return seen !== undefined && !this.#tooOld(seen) && isAtPrice(s, seen.price) && !this.#untied(r).includes(s.gameId);
   }
 
+  /** Why a quote is held back, in a stop's words, by the last number of its market. */
+  #heldBackFor(r: ReadResult, s: StoredReservation, seen: PriceSeen | undefined): StopReason {
+    if (this.#untied(r).includes(s.gameId)) return 'game';
+    const gone = this.#goneFor(s);
+    if (gone !== null || seen === undefined) return gone ?? 'noNumber';
+    if (this.#tooOld(seen)) return 'stale';
+    return seen.price.lineTicks === s.lineTicks ? 'move' : 'oldLine';
+  }
+
+  /**
+   * A quote with no known answer that this process signed is posted again, or held back. Written when it is first held
+   * back, with its market's last number, and not again until that is over.
+   */
+  #tellKept(r: ReadResult, s: StoredReservation, postedAgain: boolean): void {
+    const m = this.#memory;
+    const hash = lower(s.orderHash);
+    if (postedAgain) this.#tellHeldBackOver(s.orderHash, 'postedAgain');
+    if (postedAgain || !m.signatures.has(hash) || m.heldBack.has(hash)) return;
+    const seen = m.prices.get(this.#marketIdOfStored(s) ?? '');
+    const held: HeldBack = { named: { ...this.#marketNamed(s.gameId, this.#marketOfStored(s)), orderHash: s.orderHash }, reason: this.#heldBackFor(r, s, seen), sinceMs: this.#deps.now().getTime() };
+    m.heldBack.set(hash, held);
+    this.#deps.writer.write('quoteHeldBack', {
+      ...held.named,
+      reason: held.reason,
+      side: sideOf(s),
+      lineTicks: s.lineTicks,
+      oddsTick: s.oddsTick,
+      stake: s.riskAmount.toString(),
+      expiry: s.expiry.toString(),
+      now: seen === undefined ? null : numberText(seen),
+    });
+  }
+
+  /** A quote is no longer held back: written once, with how that ended and how long it was held. Nothing for a quote that was not. */
+  #tellHeldBackOver(orderHash: Hex, ended: 'postedAgain' | 'answered' | 'released'): void {
+    const m = this.#memory;
+    const held = m.heldBack.get(lower(orderHash));
+    if (held === undefined) return;
+    m.heldBack.delete(lower(orderHash));
+    const { writer, now } = this.#deps;
+    writer.write('quoteHeldBackOver', { ...held.named, reason: held.reason, ended, heldAt: new Date(held.sinceMs).toISOString(), heldSeconds: Math.floor((now().getTime() - held.sinceMs) / MS_PER_SECOND) });
+  }
+
   /** The live quotes on every market with no number to quote from, each to be stopped with why. */
   #pulls(): StopWanted[] {
     return this.res.flatMap((s) => {
@@ -618,6 +672,7 @@ class PassWork {
       else if (answer.kind === 'stoppedAhead') this.#settle(s, 'stopped');
       else {
         const kept = this.#isStillQuoted(r, s) ? this.#memory.signatures.get(lower(s.orderHash)) : undefined;
+        if (answer.kind === 'unknown') this.#tellKept(r, s, kept !== undefined);
         if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
       }
     }
@@ -633,6 +688,7 @@ class PassWork {
 
   /** A signature whose post is now answered: live, or ended and never live. */
   #settle(s: StoredReservation, state: StoredReservation['state']): void {
+    this.#tellHeldBackOver(s.orderHash, 'answered');
     this.#set(s.orderHash, { state, courierBlockAfterStop: null });
     this.#memory.signatures.delete(lower(s.orderHash));
     if (state !== 'live') {

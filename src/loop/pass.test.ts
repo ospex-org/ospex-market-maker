@@ -1320,9 +1320,9 @@ describe('a market with no number, in a pass that ends incomplete', () => {
   });
 });
 
-describe('a post with no known answer on a market with no number', () => {
-  const lost: PostAnswer = { kind: 'unresolved', status: null, code: null, detail: 'the connection closed' };
+const lost: PostAnswer = { kind: 'unresolved', status: null, code: null, detail: 'the connection closed' };
 
+describe('a post with no known answer on a market with no number', () => {
   it('is never posted again while the number is gone, and is once it is back', async () => {
     const { r, show, of } = boardRig();
     r.script.posts.push(lost, lost);
@@ -1557,5 +1557,56 @@ describe('the ceiling on a number’s age, by the board’s fetch', () => {
       ['spread', 'stale', 'notReached'],
       ['spread', 'stale', 'notReached'],
     ]);
+  });
+
+  /** Makes each of the courier's answers to one kind of call take this many seconds of the maker's clock. */
+  const slowCourier = (r: Rig, call: 'record' | 'post', seconds: bigint): void => {
+    const { courier } = r.deps;
+    const wait = (asked: 'record' | 'post'): void => {
+      if (asked === call) r.world = { ...r.world, hTime: r.world.hTime + seconds };
+    };
+    r.deps.courier = {
+      ...courier,
+      record: (hash) => {
+        wait('record');
+        return courier.record(hash);
+      },
+      post: (role, order, signature) => {
+        wait('post');
+        return courier.post(role, order, signature);
+      },
+    };
+  };
+
+  it.each<[string, number | null, bigint, number]>([
+    ['set and crossed while the courier is asked for the first of them: neither is posted again, and both stay counted', CEILING_SECONDS, 1n, 0],
+    ['set and only reached: both are posted again', CEILING_SECONDS, 0n, 2],
+    ['off: both are posted again, whatever the age', null, 1n, 2],
+  ])('two posts with no known answer, the ceiling %s', async (_how, ceiling, seconds, again) => {
+    const { r, show } = boardRig(ceiling);
+    r.script.posts.push(lost, lost, lost, lost);
+    await r.pass();
+    const old = r.state.reservations.map((x) => [x.orderHash, x.riskAmount, 'unresolved']);
+    show({ answer: unread });
+    slowCourier(r, 'record', seconds);
+    expect(await r.pass({ H: 1001n, hTime: H_TIME + CEILING })).toMatchObject({ kind: 'complete', signed: 0 });
+    expect(r.posted.slice(old.length)).toHaveLength(again);
+    expect(r.state.reservations.map((x) => [x.orderHash, x.riskAmount, x.state])).toEqual(old);
+  });
+
+  it.each<[string, number | null, bigint, number]>([
+    ['set and crossed during the first post: the second is not sent, nothing is counted for it, and the first is pulled in the next pass', CEILING_SECONDS, 1n, 1],
+    ['set and only reached: both are posted', CEILING_SECONDS, 0n, 2],
+    ['off: both are posted, whatever the age', null, 1n, 2],
+  ])('two quotes signed in one pass, the ceiling %s', async (_how, ceiling, seconds, posted) => {
+    const { r, show, of } = boardRig(ceiling);
+    show(spreadAged(H_TIME, CEILING));
+    slowCourier(r, 'post', seconds);
+    expect(await r.pass()).toMatchObject({ kind: 'complete', signed: 2, posted });
+    expect(r.posted).toHaveLength(posted);
+    expect(r.state.reservations.map((x) => [x.orderHash, x.state])).toEqual(r.posted.map((p) => [p.hash, 'live']));
+    expect(of('postAnswer').map((e) => e.answer)).toEqual(posted === 1 ? ['admitted', 'notSent'] : ['admitted', 'admitted']);
+    show({ answer: unread });
+    expect(await r.pass({ H: 1001n, hTime: H_TIME + 30n })).toMatchObject({ stopped: ceiling === null ? 0 : posted, signed: 0 });
   });
 });

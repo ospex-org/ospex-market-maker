@@ -537,13 +537,13 @@ class PassWork {
 
   /**
    * Whether a stored quote is one the maker still quotes: its game open and tied, and its line and tick those of the
-   * number its market is quoted from.
+   * number its market is quoted from, which is not too old at this moment.
    */
   #isStillQuoted(r: ReadResult, s: StoredReservation): boolean {
     const m = this.#memory;
     const id = this.#marketIdOfStored(s);
     const seen = id === null || m.gone.has(id) ? undefined : m.prices.get(id);
-    return seen !== undefined && isAtPrice(s, seen.price) && !this.#untied(r).includes(s.gameId);
+    return seen !== undefined && !this.#tooOld(seen) && isAtPrice(s, seen.price) && !this.#untied(r).includes(s.gameId);
   }
 
   /** The live quotes on every market with no number to quote from, each to be stopped with why. */
@@ -1076,11 +1076,12 @@ class PassWork {
     return false;
   }
 
-  /** Posts each signed quote in order and types each answer, then saves once. */
+  /** Posts each signed quote in order, or does not send it once the maker no longer quotes it; types each answer, then saves once. */
   async #postAll(r: ReadResult, signed: readonly Signed[]): Promise<number> {
     let posted = 0;
     for (const s of signed) {
-      if (this.#typePost(r, s.stored, await this.#deps.courier.post('rest', s.order, s.signature))) posted += 1;
+      const answer: PostAnswer = this.#isStillQuoted(r, s.stored) ? await this.#deps.courier.post('rest', s.order, s.signature) : { kind: 'notSent', detail: 'no longer quoted' };
+      if (this.#typePost(r, s.stored, answer)) posted += 1;
     }
     if (signed.length > 0) {
       this.#save();

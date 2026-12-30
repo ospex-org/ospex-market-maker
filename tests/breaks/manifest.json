@@ -2188,9 +2188,7 @@
      "afterSha256": "c8a325f461691110498f274be2efba46645fddb97b493d126340f2637e11b3f1"
     }
    ],
-   "typecheck": [
-    "TS6133 src/loop/pass.ts:542"
-   ],
+   "typecheck": [],
    "witnesses": [
     {
      "file": "src/loop/pass.test.ts",
@@ -2454,6 +2452,56 @@
      "error": "AssertionError",
      "frames": [
       "src/loop/pass.test.ts:1376"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-26",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "01494a34e2efc44e99efbf98a8979370db5286805d625b57d42d41764a921cca",
+     "afterSha256": "b5fb785aba7d0ee972a381f07233c73972192ae0539ca4fa4ec77461a1d4245a"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > two posts with no known answer, the ceiling set and crossed while the courier is asked for the first of them: neither is posted again, and both stay counted",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1593"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "N3-27",
+   "config": "unit",
+   "tests": [
+    "src/loop/pass.test.ts"
+   ],
+   "sites": [
+    {
+     "target": "src/loop/pass.ts",
+     "beforeSha256": "b43856fdc937bf50cea07da9db5558f2fa12ca1ae0e3e74c021d52677a7a7070",
+     "afterSha256": "a8c482d318085b35e3249652b92e1f2d25a4e68fe8d5e78a0a6b1ae40c862fa4"
+    }
+   ],
+   "typecheck": [],
+   "witnesses": [
+    {
+     "file": "src/loop/pass.test.ts",
+     "test": "the ceiling on a number’s age, by the board’s fetch > two quotes signed in one pass, the ceiling set and crossed during the first post: the second is not sent, nothing is counted for it, and the first is pulled in the next pass",
+     "error": "AssertionError",
+     "frames": [
+      "src/loop/pass.test.ts:1605"
      ]
     }
    ]

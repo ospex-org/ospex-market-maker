@@ -1,1 +1,5 @@
-        if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
+        if (answer.kind === 'unknown' && kept !== undefined) {
+          const again = await courier.post('rest', kept.order, kept.signature);
+          this.#tellHeldBackOver(s.orderHash, 'postedAgain');
+          this.#typePost(r, s, again);
+        }

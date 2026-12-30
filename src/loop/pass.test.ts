@@ -1660,6 +1660,37 @@ describe('a quote with no known answer held back, in the records', () => {
     expect(heldBack(events)).toEqual([...hashes.map((h) => ['quoteHeldBack', h, 'noNumber']), ...hashes.map((h) => ['quoteHeldBackOver', h, 'postedAgain']), ...hashes.map((h) => ['quoteHeldBack', h, 'game'])]);
   });
 
+  it.each<[string, bigint, string[], string[]]>([
+    ['crossed while the first one’s end is written: only the first is posted again, inside the ceiling, and pulled as too old in that pass; the second is still held back', 1n, ['stopped', 'unresolved'], ['stale']],
+    ['only reached: both are posted again, and told so though the courier admits them', 0n, ['live', 'live'], []],
+  ])('two quotes held back whose number is at the ceiling when they can be posted again, and it is %s', async (_how, seconds, states, stops) => {
+    const { r, show, of, events, hashes } = await lostRig(CEILING_SECONDS);
+    show({ rowGone: true });
+    await r.pass(at(1));
+    const { courier, writer } = r.deps;
+    const write = writer.write.bind(writer);
+    writer.write = (kind, payload) => {
+      write(kind, payload);
+      if (kind === 'quoteHeldBackOver') r.world = { ...r.world, hTime: r.world.hTime + seconds };
+    };
+    const ages: bigint[] = [];
+    r.deps.courier = {
+      ...courier,
+      post: (role, order, signature) => {
+        ages.push(r.world.hTime - H_TIME);
+        return courier.post(role, order, signature);
+      },
+    };
+    const fetched = instant(H_TIME);
+    show({ spread: { at: { upstreamLastUpdated: fetched, pollCapturedAt: fetched, changedAt: fetched } } });
+    expect(await r.pass({ H: 1002n, hTime: H_TIME + CEILING })).toMatchObject({ kind: 'complete', signed: 0 });
+    const posted = hashes.filter((_, i) => states[i] !== 'unresolved');
+    expect(ages).toEqual(posted.map(() => CEILING));
+    expect(heldBack(events).slice(hashes.length)).toEqual(posted.map((h) => ['quoteHeldBackOver', h, 'postedAgain']));
+    expect(r.state.reservations.map((x) => [x.orderHash, x.state])).toEqual(hashes.map((h, i) => [h, states[i]]));
+    expect(of('stopAnswer').map((e) => e.reason)).toEqual(stops);
+  });
+
   it('found at the courier while it is held back: over as answered', async () => {
     const { r, show, events, hashes } = await lostRig();
     const orders = [...r.memory.signatures.values()].map(({ order }) => order);

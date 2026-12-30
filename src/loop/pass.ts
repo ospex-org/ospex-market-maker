@@ -567,14 +567,13 @@ class PassWork {
   }
 
   /**
-   * A quote with no known answer that this process signed is posted again, or held back. Written when it is first held
-   * back, with its market's last number, and not again until that is over.
+   * A quote with no known answer that this process signed is not posted again: written when it is first held back, with
+   * its market's last number, and not again until that is over.
    */
-  #tellKept(r: ReadResult, s: StoredReservation, postedAgain: boolean): void {
+  #tellHeldBack(r: ReadResult, s: StoredReservation): void {
     const m = this.#memory;
     const hash = lower(s.orderHash);
-    if (postedAgain) this.#tellHeldBackOver(s.orderHash, 'postedAgain');
-    if (postedAgain || !m.signatures.has(hash) || m.heldBack.has(hash)) return;
+    if (!m.signatures.has(hash) || m.heldBack.has(hash)) return;
     const seen = m.prices.get(this.#marketIdOfStored(s) ?? '');
     const held: HeldBack = { named: { ...this.#marketNamed(s.gameId, this.#marketOfStored(s)), orderHash: s.orderHash }, reason: this.#heldBackFor(r, s, seen), sinceMs: this.#deps.now().getTime() };
     m.heldBack.set(hash, held);
@@ -590,7 +589,10 @@ class PassWork {
     });
   }
 
-  /** A quote is no longer held back: written once, with how that ended and how long it was held. Nothing for a quote that was not. */
+  /**
+   * A quote is no longer held back: written once, with how that ended and how long it was held. Nothing for a quote that
+   * was not. A write takes time, so a quote posted again is told after its post, never between the check and the post.
+   */
   #tellHeldBackOver(orderHash: Hex, ended: 'postedAgain' | 'answered' | 'released'): void {
     const m = this.#memory;
     const held = m.heldBack.get(lower(orderHash));
@@ -672,8 +674,12 @@ class PassWork {
       else if (answer.kind === 'stoppedAhead') this.#settle(s, 'stopped');
       else {
         const kept = this.#isStillQuoted(r, s) ? this.#memory.signatures.get(lower(s.orderHash)) : undefined;
-        if (answer.kind === 'unknown') this.#tellKept(r, s, kept !== undefined);
-        if (answer.kind === 'unknown' && kept !== undefined) this.#typePost(r, s, await courier.post('rest', kept.order, kept.signature));
+        if (answer.kind === 'unknown' && kept === undefined) this.#tellHeldBack(r, s);
+        if (answer.kind === 'unknown' && kept !== undefined) {
+          const again = await courier.post('rest', kept.order, kept.signature);
+          this.#tellHeldBackOver(s.orderHash, 'postedAgain');
+          this.#typePost(r, s, again);
+        }
       }
     }
     const final = new Set(r.handOffsFinal.map(lower));

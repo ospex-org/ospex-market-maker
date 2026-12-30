@@ -15,8 +15,11 @@ import { assertNoDeniedKeys, assertWireSafe, describeValue, isPlainObject, redac
  * quoted at the numbers served. `numberWithdrawn` is a market left with no number to quote from, because the feed shows
  * none (`noNumber`) or the last one is past the operator's ceiling (`stale`): its league, market and game first, the
  * reason, the last number, and what each quote's stop came to; `numberBack` is its number's return. `quoteNotPulled` is a
- * quote of such a market that its stop did not end, with what bounds it. `fill`, `fillMarked`, `fillFinal` and `skip` are the
- * chain's fills, a dropped block's mark, finality and a skipped leg. `lineDone`, `capHeld` and `capReleased` are the
+ * quote of such a market that its stop did not end, with what bounds it. `quoteHeldBack` is a quote whose post has no
+ * known answer and which the maker does not post again, with why: its market gets no new quote before `quoteHeldBackOver`,
+ * which says how that ended (`postedAgain`, `answered`, or `released` from the ledger) and how long it took. A process that
+ * ends in between writes no end, and the next one no line for that quote. `fill`, `fillMarked`, `fillFinal` and `skip` are
+ * the chain's fills, a dropped block's mark, finality and a skipped leg. `lineDone`, `capHeld` and `capReleased` are the
  * line threshold and the cap. `held` and `notWorking` open and close an episode. `gameEnded` carries each fill's
  * settlement. `approvalLow`, `startRefused` and `reported` are the low approval, a start refused by a live lock holder,
  * and the report command's exit status.
@@ -41,6 +44,8 @@ export const EVENT_KINDS = [
   'numberWithdrawn',
   'numberBack',
   'quoteNotPulled',
+  'quoteHeldBack',
+  'quoteHeldBackOver',
   'fill',
   'fillMarked',
   'fillFinal',

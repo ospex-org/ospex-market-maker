@@ -1610,3 +1610,101 @@ describe('the ceiling on a number’s age, by the board’s fetch', () => {
     expect(await r.pass({ H: 1001n, hTime: H_TIME + 30n })).toMatchObject({ stopped: ceiling === null ? 0 : posted, signed: 0 });
   });
 });
+
+/** A rig after its first pass, whose two posts have no known answer, with the two hashes. */
+const lostRig = async (ceiling: number | null = null): Promise<ReturnType<typeof boardRig> & { hashes: Hex[] }> => {
+  const board = boardRig(ceiling);
+  board.r.script.posts.push(lost, lost);
+  await board.r.pass();
+  return { ...board, hashes: board.r.state.reservations.map((x) => x.orderHash) };
+};
+/** The lines of quotes held back, in their order: which, its hash, and why it was held or how that ended. */
+const heldBack = (events: Array<Record<string, unknown>>): unknown[] => events.filter((e) => String(e.kind).startsWith('quoteHeldBack')).map((e) => [e.kind, e.orderHash, e.ended ?? e.reason]);
+
+describe('a quote with no known answer held back, in the records', () => {
+  it('one line for each when it is first held back, none for the passes after though the reason changes, and one when it leaves the ledger, in the pass that quotes the market again', async () => {
+    const { r, show, of, events, hashes } = await lostRig();
+    const quotes = r.state.reservations.map((x) => ({ orderHash: x.orderHash, side: x.positionType, lineTicks: -65, oddsTick: x.oddsTick, stake: x.riskAmount.toString(), expiry: x.expiry.toString() }));
+    show({ spread: NO_SPREAD });
+    await r.pass(at(1));
+    expect(of('quoteHeldBack')).toMatchObject(quotes.map((q) => ({ market: 'spread', gameId: '429', ...q, reason: 'noNumber', now: null })));
+    show({ spread: { homeLine: -7.5, awayLine: 7.5 } });
+    for (const n of [2, 3, 19]) await r.pass(at(n));
+    expect(heldBack(events)).toEqual(hashes.map((h) => ['quoteHeldBack', h, 'noNumber']));
+    expect(await r.pass(at(20))).toMatchObject({ signed: 2, posted: 2 });
+    expect(of('quoteHeldBackOver')).toMatchObject(hashes.map((h) => ({ market: 'spread', gameId: '429', orderHash: h, reason: 'noNumber', ended: 'released', heldAt: new Date(Number(H_TIME + 30n) * 1_000).toISOString(), heldSeconds: 570 })));
+  });
+
+  it.each<[string, Shown, Partial<World>, number | null]>([
+    ['noNumber', { spread: NO_SPREAD }, at(1), null],
+    ['stale', { rowUnread: true }, { H: 1001n, hTime: H_TIME + CEILING + 1n }, CEILING_SECONDS],
+    ['oldLine', { spread: { homeLine: -7.5, awayLine: 7.5 } }, at(1), null],
+    ['move', { spread: { homeOddsAmerican: -140, awayOddsAmerican: 120 } }, at(1), null],
+    ['game', { rowGone: true }, at(1), null],
+  ])('why it is held back, in a stop’s words: %s', async (reason, shown, world, ceiling) => {
+    const { r, show, events, hashes } = await lostRig(ceiling);
+    show(shown);
+    await r.pass(world);
+    expect(heldBack(events)).toEqual(hashes.map((h) => ['quoteHeldBack', h, reason]));
+  });
+
+  it('posted again once its number is back, and held back a second time: a line for each of the four', async () => {
+    const { r, show, events, hashes } = await lostRig();
+    show({ spread: NO_SPREAD });
+    await r.pass(at(1));
+    show({});
+    r.script.posts.push(lost, lost);
+    await r.pass(at(2));
+    show({ rowGone: true });
+    await r.pass(at(3));
+    expect(heldBack(events)).toEqual([...hashes.map((h) => ['quoteHeldBack', h, 'noNumber']), ...hashes.map((h) => ['quoteHeldBackOver', h, 'postedAgain']), ...hashes.map((h) => ['quoteHeldBack', h, 'game'])]);
+  });
+
+  it.each<[string, bigint, string[], string[]]>([
+    ['crossed while the first one’s end is written: only the first is posted again, inside the ceiling, and pulled as too old in that pass; the second is still held back', 1n, ['stopped', 'unresolved'], ['stale']],
+    ['only reached: both are posted again, and told so though the courier admits them', 0n, ['live', 'live'], []],
+  ])('two quotes held back whose number is at the ceiling when they can be posted again, and it is %s', async (_how, seconds, states, stops) => {
+    const { r, show, of, events, hashes } = await lostRig(CEILING_SECONDS);
+    show({ rowGone: true });
+    await r.pass(at(1));
+    const { courier, writer } = r.deps;
+    const write = writer.write.bind(writer);
+    writer.write = (kind, payload) => {
+      write(kind, payload);
+      if (kind === 'quoteHeldBackOver') r.world = { ...r.world, hTime: r.world.hTime + seconds };
+    };
+    const ages: bigint[] = [];
+    r.deps.courier = {
+      ...courier,
+      post: (role, order, signature) => {
+        ages.push(r.world.hTime - H_TIME);
+        return courier.post(role, order, signature);
+      },
+    };
+    const fetched = instant(H_TIME);
+    show({ spread: { at: { upstreamLastUpdated: fetched, pollCapturedAt: fetched, changedAt: fetched } } });
+    expect(await r.pass({ H: 1002n, hTime: H_TIME + CEILING })).toMatchObject({ kind: 'complete', signed: 0 });
+    const posted = hashes.filter((_, i) => states[i] !== 'unresolved');
+    expect(ages).toEqual(posted.map(() => CEILING));
+    expect(heldBack(events).slice(hashes.length)).toEqual(posted.map((h) => ['quoteHeldBackOver', h, 'postedAgain']));
+    expect(r.state.reservations.map((x) => [x.orderHash, x.state])).toEqual(hashes.map((h, i) => [h, states[i]]));
+    expect(of('stopAnswer').map((e) => e.reason)).toEqual(stops);
+  });
+
+  it('found at the courier while it is held back: over as answered', async () => {
+    const { r, show, events, hashes } = await lostRig();
+    const orders = [...r.memory.signatures.values()].map(({ order }) => order);
+    show({ spread: NO_SPREAD });
+    await r.pass(at(1));
+    r.script.records.push(...orders.map((order): RecordAnswer => ({ kind: 'record', status: 200, record: recordOf(order, 1001n) })));
+    await r.pass(at(2));
+    expect(heldBack(events).slice(hashes.length)).toEqual(hashes.map((h) => ['quoteHeldBackOver', h, 'answered']));
+  });
+
+  it('posted again at an unchanged number, and answered: no line at all', async () => {
+    const { r, events } = await lostRig();
+    expect(await r.pass(at(1))).toMatchObject({ kind: 'complete', signed: 0 });
+    expect(r.state.reservations.map((x) => x.state)).toEqual(['live', 'live']);
+    expect(heldBack(events)).toEqual([]);
+  });
+});

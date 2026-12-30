@@ -409,7 +409,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:904"
+    "TS6133 src/loop/pass.ts:966"
    ],
    "witnesses": [
     {
@@ -456,13 +456,11 @@
    "sites": [
     {
      "target": "src/loop/pass.ts",
-     "beforeSha256": "0dd99bf8d1c5248b34f38d96504d6a10399759e99a8d070a7028a7529f0e2155",
+     "beforeSha256": "11c3392542755d903e58174d5c9562ff1a953cf2e26a828ea2d8386d3d4174c5",
      "afterSha256": "7cf3e31b9c1012b05501905753c8543b4d3cbf0ee604bedf9d634998bf584972"
     }
    ],
-   "typecheck": [
-    "TS6133 src/loop/pass.ts:620"
-   ],
+   "typecheck": [],
    "witnesses": []
   },
   {
@@ -479,7 +477,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:937"
+    "TS6133 src/loop/pass.ts:999"
    ],
    "witnesses": [
     {
@@ -561,8 +559,8 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:717",
-    "TS6133 src/loop/pass.ts:718"
+    "TS6133 src/loop/pass.ts:779",
+    "TS6133 src/loop/pass.ts:780"
    ],
    "witnesses": [
     {
@@ -970,7 +968,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:665"
+    "TS2367 src/loop/pass.ts:727"
    ],
    "witnesses": [
     {
@@ -1022,7 +1020,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:663"
+    "TS6133 src/loop/pass.ts:725"
    ],
    "witnesses": [
     {
@@ -1506,7 +1504,7 @@
     }
    ],
    "typecheck": [
-    "TS2345 src/loop/pass.ts:361"
+    "TS2345 src/loop/pass.ts:371"
    ],
    "witnesses": []
   },
@@ -1606,7 +1604,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:919"
+    "TS6133 src/loop/pass.ts:981"
    ],
    "witnesses": [
     {
@@ -1878,7 +1876,7 @@
     }
    ],
    "typecheck": [
-    "TS2367 src/loop/pass.ts:665"
+    "TS2367 src/loop/pass.ts:727"
    ],
    "witnesses": [
     {
@@ -2443,7 +2441,7 @@
     }
    ],
    "typecheck": [
-    "TS6133 src/loop/pass.ts:542"
+    "TS6133 src/loop/pass.ts:553"
    ],
    "witnesses": [
     {

@@ -460,9 +460,7 @@
      "afterSha256": "7cf3e31b9c1012b05501905753c8543b4d3cbf0ee604bedf9d634998bf584972"
     }
    ],
-   "typecheck": [
-    "TS6133 src/loop/pass.ts:674"
-   ],
+   "typecheck": [],
    "witnesses": []
   },
   {

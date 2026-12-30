@@ -1611,17 +1611,17 @@ describe('the ceiling on a number’s age, by the board’s fetch', () => {
   });
 });
 
-describe('a quote with no known answer held back, in the records', () => {
-  /** A rig after its first pass, whose two posts have no known answer, with the two hashes. */
-  const lostRig = async (ceiling: number | null = null): Promise<ReturnType<typeof boardRig> & { hashes: Hex[] }> => {
-    const board = boardRig(ceiling);
-    board.r.script.posts.push(lost, lost);
-    await board.r.pass();
-    return { ...board, hashes: board.r.state.reservations.map((x) => x.orderHash) };
-  };
-  /** The lines of quotes held back, in their order: which, its hash, and why it was held or how that ended. */
-  const heldBack = (events: Array<Record<string, unknown>>): unknown[] => events.filter((e) => String(e.kind).startsWith('quoteHeldBack')).map((e) => [e.kind, e.orderHash, e.ended ?? e.reason]);
+/** A rig after its first pass, whose two posts have no known answer, with the two hashes. */
+const lostRig = async (ceiling: number | null = null): Promise<ReturnType<typeof boardRig> & { hashes: Hex[] }> => {
+  const board = boardRig(ceiling);
+  board.r.script.posts.push(lost, lost);
+  await board.r.pass();
+  return { ...board, hashes: board.r.state.reservations.map((x) => x.orderHash) };
+};
+/** The lines of quotes held back, in their order: which, its hash, and why it was held or how that ended. */
+const heldBack = (events: Array<Record<string, unknown>>): unknown[] => events.filter((e) => String(e.kind).startsWith('quoteHeldBack')).map((e) => [e.kind, e.orderHash, e.ended ?? e.reason]);
 
+describe('a quote with no known answer held back, in the records', () => {
   it('one line for each when it is first held back, none for the passes after though the reason changes, and one when it leaves the ledger, in the pass that quotes the market again', async () => {
     const { r, show, of, events, hashes } = await lostRig();
     const quotes = r.state.reservations.map((x) => ({ orderHash: x.orderHash, side: x.positionType, lineTicks: -65, oddsTick: x.oddsTick, stake: x.riskAmount.toString(), expiry: x.expiry.toString() }));

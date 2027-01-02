@@ -181,8 +181,7 @@ function recordOf(order: OspexOrder, block: bigint): OrderRecord {
 
 /**
  * A pass's world, with everything it called and wrote in one order. Unless it is made starting, its memory is a
- * process's after the start's stops are done. The pass and its event log have one clock, the world's time, so no case
- * depends on the day it is run.
+ * process's after the start's stops are done. The pass and its event log have one clock, the world's time.
  */
 class Rig {
   readonly log: string[] = [];
@@ -208,8 +207,7 @@ class Rig {
         super.write(kind, payload);
       }
     }
-    const now = (): Date => new Date(Number(this.world.hTime) * 1_000);
-    const writer = new LoggedWriter(folder, now);
+    const writer = new LoggedWriter(folder, () => this.deps.now());
     const courier: CourierPort = {
       status: async (): Promise<StatusAnswer> => ({
         kind: 'status',
@@ -278,7 +276,7 @@ class Rig {
         this.state = s;
       },
       logged: new Set(),
-      now,
+      now: () => new Date(Number(this.world.hTime) * 1_000),
       monotonic: () => 0,
       out: { write: () => true },
     };
